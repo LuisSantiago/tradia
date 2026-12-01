@@ -88,5 +88,6 @@ async def quotes():
 
 @app.get("/", dependencies=[Depends(auth)])
 def home():
+    from pathlib import Path
     from fastapi.responses import HTMLResponse
-    return HTMLResponse("""<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Tradia</title><style>body{background:#101113;color:#eee;font:16px system-ui;max-width:900px;margin:40px auto;padding:20px}a{color:#8ed6ad}pre{white-space:pre-wrap}</style><h1>tradia.</h1><p>Backend conectado. Dashboard en desarrollo.</p><p><a href="/api/portfolio">Cartera</a> · <a href="/api/trades">Operaciones</a> · <a href="/api/quotes">Cotizaciones</a></p></html>""")
+    return HTMLResponse(Path(__file__).with_name("dashboard.html").read_text(encoding="utf-8"), headers={"Cache-Control":"no-store"})
