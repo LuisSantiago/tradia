@@ -205,3 +205,20 @@ def sparklines(period: Literal["today","previous","7d","30d"]="today"):
                     if cur==currency:buckets[ts//(300 if period in ("today","previous") else 3600)]=(ts,p)
             output[s]={"points":list(buckets.values()),"date":str(chosen[-1]) if chosen else None,"open":alerts.session(s),"currency":selected[-1][2] if selected else None}
     return output
+
+@app.get("/api/news/{symbol}", dependencies=[Depends(auth)])
+async def company_news(symbol: str):
+    from . import public_sources
+    import json
+    if symbol not in NAMES:raise HTTPException(404,"Unknown instrument")
+    with closing(db()) as c,c:
+        c.execute("CREATE TABLE IF NOT EXISTS news_cache(symbol TEXT PRIMARY KEY, ts INTEGER, payload TEXT)")
+        cached=c.execute("SELECT ts,payload FROM news_cache WHERE symbol=?",(symbol,)).fetchone()
+    if cached and time.time()-cached[0]<900:return {"items":json.loads(cached[1]),"cached":True}
+    try:items=await public_sources.news(symbol,NAMES[symbol])
+    except Exception:
+        if cached:return {"items":json.loads(cached[1]),"stale":True}
+        raise HTTPException(502,"Noticias no disponibles")
+    with closing(db()) as c,c:
+        c.execute("INSERT OR REPLACE INTO news_cache VALUES(?,?,?)",(symbol,int(time.time()),json.dumps(items)))
+    return {"items":items}
