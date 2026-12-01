@@ -2,9 +2,13 @@ services:
   tradia:
     build: .
     restart: unless-stopped
-    env_file: .env
+    environment:
+      APP_USERNAME: ${APP_USERNAME:-admin}
+      APP_PASSWORD: ${APP_PASSWORD:?Set APP_PASSWORD}
+      ALPACA_API_KEY: ${ALPACA_API_KEY:-}
+      ALPACA_SECRET_KEY: ${ALPACA_SECRET_KEY:-}
     expose:
-      - '8000'
+      - "8000"
     volumes:
       - tradia_data:/data
 volumes:
