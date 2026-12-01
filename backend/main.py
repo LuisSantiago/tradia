@@ -146,3 +146,17 @@ def risk_analysis(symbol: str):
     with closing(db()) as c,c:
         providers.setup(c)
         return assess(c,symbol)
+
+@app.post("/api/ai/analyze", dependencies=[Depends(auth)])
+async def ai_analyze():
+    from . import ai
+    try:return await ai.analyze(db,NAMES)
+    except ValueError as e:raise HTTPException(400,str(e))
+    except httpx.HTTPError:raise HTTPException(502,"Error del proveedor de IA; revisa clave, saldo y modelo")
+
+@app.get("/api/ai/reports", dependencies=[Depends(auth)])
+def ai_reports():
+    from . import ai
+    with closing(db()) as c,c:
+        ai.setup(c)
+        return [dict(r) for r in c.execute("SELECT id,created,model,report FROM ai_reports ORDER BY id DESC LIMIT 20")]
