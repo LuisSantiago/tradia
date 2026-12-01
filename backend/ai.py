@@ -40,6 +40,7 @@ async def analyze(db,symbols):
         if not data:raise ValueError("No hay datos disponibles")
         payload=json.dumps({"assets":data,"missing_before_recovery":missing},ensure_ascii=False)
         instructions="Analiza únicamente los datos suministrados en español sencillo. Distingue observaciones de hipótesis. Prioriza hasta cinco candidatos, explica riesgo, escenarios de subida y caída para 5000 EUR antes de costes, y cuándo no operar. No inventes noticias, volumen, probabilidades ni beneficios garantizados. Indica cobertura limitada y fechas. No ejecutes órdenes."
+        instructions+=" Devuelve Markdown legible: empieza con ## Resumen, luego ## Comparativa con una tabla Markdown de columnas Activo | Precio y moneda | Fecha y fuente | Riesgo | Escenario alcista (€) | Escenario bajista (€) | Valoración. Usa una fila por candidato, cifras hipotéticas para 5000 EUR, y N/D si faltan datos. Añade ## Motivos y riesgos, ## Cuándo esperar y ## Cobertura. Usa párrafos cortos, listas y negritas. No uses HTML ni bloques de código. No inventes cifras para completar tablas."
         if research:instructions+=" Comprueba el estado anterior de las acciones con histórico insuficiente mediante búsqueda web. Cita URL, fecha, mercado y moneda. Distingue información externa de precios almacenados. No inventes series ni señales intradía con datos incompletos."
         async with httpx.AsyncClient(timeout=120) as client:
             if provider=="deepseek" and research:
