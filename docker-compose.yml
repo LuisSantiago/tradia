@@ -1,0 +1,11 @@
+services:
+  tradia:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    expose:
+      - '8000'
+    volumes:
+      - tradia_data:/data
+volumes:
+  tradia_data:
