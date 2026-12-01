@@ -7,6 +7,8 @@ services:
       APP_PASSWORD: ${APP_PASSWORD:?Set APP_PASSWORD}
       ALPACA_API_KEY: ${ALPACA_API_KEY:-}
       ALPACA_SECRET_KEY: ${ALPACA_SECRET_KEY:-}
+      TWELVE_DATA_API_KEY: ${TWELVE_DATA_API_KEY:-}
+      FINNHUB_API_KEY: ${FINNHUB_API_KEY:-}
     expose:
       - "8000"
     volumes:
