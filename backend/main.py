@@ -270,7 +270,7 @@ def source_status():
     from . import web_quotes
     with closing(db()) as c,c:
         web_quotes.setup(c)
-        return {"enabled":sorted(web_quotes.enabled()),"attempts":[dict(r) for r in c.execute("SELECT * FROM source_attempts ORDER BY id DESC LIMIT 100")]}
+        return {"enabled":sorted(web_quotes.enabled(db)),"sources":list(web_quotes.SOURCES),"stats":[dict(r) for r in c.execute("SELECT source,COUNT(*) AS total,SUM(status='ok') AS successes,AVG(elapsed_ms) AS avg_ms,MAX(ts) AS last_attempt,MAX(quote_ts) AS last_quote FROM source_attempts GROUP BY source")],"cooldowns":{s:web_quotes.cooldowns.get(s,0) for s in web_quotes.SOURCES},"attempts":[dict(r) for r in c.execute("SELECT * FROM source_attempts ORDER BY id DESC LIMIT 100")]}
 
 from fastapi import WebSocket, WebSocketDisconnect
 import base64
@@ -297,3 +297,10 @@ async def quote_socket(ws:WebSocket):
 def stream_status():
     from . import live
     return live.state
+
+@app.put("/api/sources/{source}",dependencies=[Depends(auth)])
+def set_source(source:str,enabled:bool):
+    from . import web_quotes
+    if source not in web_quotes.SOURCES:raise HTTPException(404,"Fuente desconocida")
+    web_quotes.configure(db,source,enabled)
+    return {"source":source,"enabled":enabled}
