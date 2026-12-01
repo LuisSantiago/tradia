@@ -57,7 +57,16 @@ async def scan(db, symbols):
         c.execute("DELETE FROM samples WHERE ts<?",(now-86400,))
 
 async def loop(db,symbols):
+    from .backfill import import_history
+    last_import=0
     while True:
         try: await scan(db,symbols)
         except Exception: logging.exception("Market scan failed")
+        if time.time()-last_import>=300 and (not last_import or any(session(s) for s in symbols)):
+            first=not last_import
+            last_import=time.time()
+            try:
+                if os.getenv("ALPACA_API_KEY") and os.getenv("ALPACA_SECRET_KEY"):
+                    await import_history(db,symbols,days=7 if first else 1)
+            except Exception: logging.exception("Historical gap fill failed")
         await asyncio.sleep(60)
