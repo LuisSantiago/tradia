@@ -9,6 +9,8 @@ services:
       ALPACA_SECRET_KEY: ${ALPACA_SECRET_KEY:-}
       TWELVE_DATA_API_KEY: ${TWELVE_DATA_API_KEY:-}
       FINNHUB_API_KEY: ${FINNHUB_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4.1-mini}
     expose:
       - "8000"
     volumes:
