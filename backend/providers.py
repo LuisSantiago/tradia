@@ -86,7 +86,8 @@ async def refresh(db,symbols):
     from . import web_quotes
     if os.getenv("ENABLE_PUBLIC_SCRAPING","true").lower()=="true":
         latest=read(db)
-        candidates=[s for s in symbols if now-stamp(latest.get(s,{}))>180 and cooldown.get("extra:"+s,0)<=now]
+        from .alerts import session
+        candidates=[s for s in symbols if (session(s) or not latest.get(s)) and now-stamp(latest.get(s,{}))>180 and cooldown.get("extra:"+s,0)<=now]
         for s in candidates[:2]:
             cooldown["extra:"+s]=now+300
             await web_quotes.recover(db,s,EU.get(s,(s,None,"USD"))[2])
