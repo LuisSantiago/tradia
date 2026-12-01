@@ -94,6 +94,16 @@ def trade(t: Trade):
         except ValueError as e:raise HTTPException(400,str(e))
         return {"id":cur.lastrowid}
 
+@app.delete("/api/trades/{trade_id}", dependencies=[Depends(auth)])
+def delete_trade(trade_id:int):
+    with closing(db()) as c,c:
+        c.execute("BEGIN IMMEDIATE")
+        cur=c.execute("DELETE FROM trades WHERE id=?",(trade_id,))
+        if not cur.rowcount:raise HTTPException(404,"Operación no encontrada")
+        try:summarize_trades(trade_rows(c))
+        except ValueError:raise HTTPException(409,"No se puede eliminar: dejaría ventas sin compras compatibles. Elimina primero las ventas dependientes.")
+        return {"ok":True}
+
 @app.get("/api/portfolio", dependencies=[Depends(auth)])
 def portfolio():
     with closing(db()) as c,c:
