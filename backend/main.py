@@ -176,3 +176,32 @@ def backtest(symbol:str):
     with closing(db()) as c,c:
         providers.setup(c)
         return evaluate(c,symbol)
+
+@app.get("/api/sparklines", dependencies=[Depends(auth)])
+def sparklines(period: Literal["today","previous","7d","30d"]="today"):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from collections import defaultdict
+    now=int(time.time())
+    output={}
+    with closing(db()) as c,c:
+        providers.setup(c)
+        for s in SYMBOLS:
+            zone=ZoneInfo("Europe/Zurich" if s.endswith(".SW") else "Europe/Madrid" if s.endswith(".MC") else "America/New_York")
+            today=datetime.fromtimestamp(now,zone).date()
+            rows=c.execute("SELECT ts,price,currency,source FROM quote_history WHERE symbol=? AND ts>=? ORDER BY ts",(s,now-32*86400 if period=="30d" else now-9*86400)).fetchall()
+            groups=defaultdict(list)
+            for ts,p,cur,source in rows:
+                d=datetime.fromtimestamp(ts,zone);m=d.hour*60+d.minute
+                if d.weekday()<5 and (540<=m<1050 if s in providers.EU else 570<=m<960) and p>0:
+                    groups[d.date()].append((ts,p,cur,source))
+            dates=sorted(groups)
+            chosen=[today] if period=="today" else [d for d in dates if d<today][-1:] if period=="previous" else dates[-(7 if period=="7d" else 30):]
+            selected=[x for d in chosen for x in groups.get(d,[])]
+            buckets={}
+            if selected:
+                currency=selected[-1][2]
+                for ts,p,cur,source in selected:
+                    if cur==currency:buckets[ts//(300 if period in ("today","previous") else 3600)]=(ts,p)
+            output[s]={"points":list(buckets.values()),"date":str(chosen[-1]) if chosen else None,"open":alerts.session(s),"currency":selected[-1][2] if selected else None}
+    return output
