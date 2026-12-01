@@ -62,6 +62,10 @@ async def refresh(db,symbols):
                     candidate=normalize(q["c"],q["t"],q["pc"],"Finnhub","USD")
                     if stamp(candidate)>stamp(fresh.get(s,{})):fresh[s]=candidate
                 except (KeyError,TypeError,ValueError):pass
+            if now-max(stamp(fresh.get(s,{})),stamp(cached.get(s,{})))>180:
+                from .global_history import eod_quote
+                candidate=await eod_quote(client,s)
+                if candidate and stamp(candidate)>stamp(fresh.get(s,{})):fresh[s]=candidate
             if os.getenv("ENABLE_PUBLIC_SCRAPING","true").lower()=="true" and now-max(stamp(fresh.get(s,{})),stamp(cached.get(s,{})))>180 and cooldown.get("scrape",0)<=now and cooldown.get("scrape:"+s,0)<=now:
                 cooldown["scrape:"+s]=now+300
                 try:
@@ -77,7 +81,7 @@ async def refresh(db,symbols):
         for s,q in fresh.items():
             t=stamp(q)
             if 0<t<=now+30 and t>=stamp(cached.get(s,{})):
-                c.execute("INSERT OR REPLACE INTO quotes_cache VALUES(?,?,?)",(s,json.dumps(q),t))
+                c.execute("INSERT INTO quotes_cache VALUES(?,?,?) ON CONFLICT(symbol) DO UPDATE SET payload=excluded.payload,ts=excluded.ts WHERE excluded.ts>=quotes_cache.ts",(s,json.dumps(q),t))
                 c.execute("INSERT OR IGNORE INTO quote_history VALUES(?,?,?,?,?,?)",(s,t,q["latestTrade"]["p"],q.get("currency","USD"),q.get("source","unknown"),(q.get("prevDailyBar") or {}).get("c")))
     from . import web_quotes
     if os.getenv("ENABLE_PUBLIC_SCRAPING","true").lower()=="true":
