@@ -1,4 +1,4 @@
-import os,time,json,logging
+import os,time,json,logging,math
 from datetime import datetime,timezone
 from contextlib import closing
 import httpx
@@ -19,6 +19,23 @@ def stamp(q):
     except (ValueError,TypeError,KeyError):return 0
 def normalize(p,t,prev,source,currency):
     return {"latestTrade":{"p":float(p),"t":datetime.fromtimestamp(int(t),timezone.utc).isoformat()},"prevDailyBar":{"c":float(prev) if prev else None},"source":source,"currency":currency}
+def store_quote(c,s,q):
+    try:
+        t=stamp(q);p=float(q["latestTrade"]["p"])
+        currency=q["currency"];source=q["source"]
+        if currency!=EU.get(s,(s,None,"USD"))[2] or not math.isfinite(p) or p<=0 or not 0<t<=time.time()+5:return False
+        prev=(q.get("prevDailyBar") or {}).get("c")
+        if prev is not None:
+            try:prev=float(prev)
+            except (TypeError,ValueError):prev=None
+            if prev is not None and (not math.isfinite(prev) or prev<=0):prev=None
+        clean=normalize(p,t,prev,source,currency)
+        if q.get("kind"):clean["kind"]=q["kind"]
+        c.execute("INSERT OR REPLACE INTO quote_history VALUES(?,?,?,?,?,?)",(s,t,p,currency,source,prev))
+        cur=c.execute("INSERT INTO quotes_cache VALUES(?,?,?) ON CONFLICT(symbol) DO UPDATE SET payload=excluded.payload,ts=excluded.ts WHERE excluded.ts>=quotes_cache.ts",(s,json.dumps(clean),t))
+        return cur.rowcount>0
+    except (ValueError,TypeError,KeyError,OverflowError):return False
+
 async def request(client,provider,url,**kw):
     if cooldown.get(provider,0)>time.time():return None
     try:
@@ -69,10 +86,7 @@ async def refresh(db,symbols):
     with closing(db()) as c,c:
         setup(c)
         for s,q in fresh.items():
-            t=stamp(q)
-            if 0<t<=now+30 and t>=stamp(cached.get(s,{})):
-                c.execute("INSERT INTO quotes_cache VALUES(?,?,?) ON CONFLICT(symbol) DO UPDATE SET payload=excluded.payload,ts=excluded.ts WHERE excluded.ts>=quotes_cache.ts",(s,json.dumps(q),t))
-                c.execute("INSERT OR IGNORE INTO quote_history VALUES(?,?,?,?,?,?)",(s,t,q["latestTrade"]["p"],q.get("currency","USD"),q.get("source","unknown"),(q.get("prevDailyBar") or {}).get("c")))
+            store_quote(c,s,q)
     from . import web_quotes
     if os.getenv("ENABLE_PUBLIC_SCRAPING","true").lower()=="true":
         latest=read(db)
