@@ -304,3 +304,48 @@ def set_source(source:str,enabled:bool):
     if source not in web_quotes.SOURCES:raise HTTPException(404,"Fuente desconocida")
     web_quotes.configure(db,source,enabled)
     return {"source":source,"enabled":enabled}
+
+from fastapi import Request
+from datetime import datetime
+import math,json
+
+@app.post("/webhooks/tradingview/{token}")
+async def tradingview_webhook(token:str,request:Request):
+    expected=os.getenv("TRADINGVIEW_WEBHOOK_TOKEN","")
+    if len(expected)<32 or not hmac.compare_digest(token.encode(),expected.encode()):
+        raise HTTPException(404,"Not found")
+    raw=bytearray()
+    async for chunk in request.stream():
+        raw.extend(chunk)
+        if len(raw)>4096:raise HTTPException(413,"Payload too large")
+    try:
+        a=json.loads(raw)
+        ticker=str(a["ticker"]).upper()
+        exchange=str(a["exchange"]).upper()
+        symbol={"BME:IBE":"IBE.MC","BME:ELE":"ELE.MC","BME:REP":"REP.MC","SIX:NESN":"NESN.SW","SWX:NESN":"NESN.SW"}.get(exchange+":"+ticker,ticker)
+        if symbol not in SYMBOLS:raise ValueError()
+        if symbol in providers.EU:
+            if exchange+":"+ticker not in ("BME:IBE","BME:ELE","BME:REP","SIX:NESN","SWX:NESN"):raise ValueError()
+        elif exchange not in ("NASDAQ","NYSE","AMEX","NYSEARCA","CBOE","BATS"):raise ValueError()
+        currency=providers.EU.get(symbol,(symbol,None,"USD"))[2]
+        if a["currency"]!=currency:raise ValueError()
+        p=float(a["price"])
+        dt=datetime.fromisoformat(a["time"].replace("Z","+00:00"))
+        if dt.tzinfo is None:raise ValueError()
+        t=int(dt.timestamp())
+        if not math.isfinite(p) or p<=0 or not time.time()-86400<=t<=time.time()+5:raise ValueError()
+    except (ValueError,TypeError,KeyError,AttributeError,OverflowError):
+        raise HTTPException(400,"Invalid quote")
+    # Alert close is a bar observation, not a verified exchange trade.
+    with closing(db()) as c,c:
+        providers.setup(c)
+        c.execute("CREATE TABLE IF NOT EXISTS tradingview_events(symbol TEXT,ts INTEGER,price REAL,currency TEXT,exchange TEXT,received INTEGER,PRIMARY KEY(symbol,ts,price,exchange))")
+        cur=c.execute("INSERT OR IGNORE INTO tradingview_events VALUES(?,?,?,?,?,?)",(symbol,t,p,currency,exchange,int(time.time())))
+        c.execute("INSERT OR IGNORE INTO quote_history VALUES(?,?,?,?,?,?)",(symbol,t,p,currency,"TradingView alert",None))
+        return {"ok":True,"symbol":symbol,"duplicate":cur.rowcount==0}
+
+@app.get("/api/tradingview",dependencies=[Depends(auth)])
+def tradingview_status():
+    with closing(db()) as c,c:
+        c.execute("CREATE TABLE IF NOT EXISTS tradingview_events(symbol TEXT,ts INTEGER,price REAL,currency TEXT,exchange TEXT,received INTEGER,PRIMARY KEY(symbol,ts,price,exchange))")
+        return {"configured":len(os.getenv("TRADINGVIEW_WEBHOOK_TOKEN",""))>=32,"events":[dict(r) for r in c.execute("SELECT * FROM tradingview_events ORDER BY received DESC LIMIT 50")]}
