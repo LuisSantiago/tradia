@@ -1,5 +1,7 @@
 import os, sqlite3, secrets, time, hmac
 from decimal import Decimal
+from datetime import date, datetime, time as day_time
+from zoneinfo import ZoneInfo
 from fastapi import FastAPI, Depends, HTTPException
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel, Field
@@ -35,8 +37,39 @@ class Trade(BaseModel):
     symbol: str
     side: Literal["buy", "sell"]
     amount_eur: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
-    fee_eur: Decimal = Field(default=Decimal(0), ge=0, max_digits=12, decimal_places=2)
-    execution_price_eur: Decimal = Field(gt=0, max_digits=16, decimal_places=8)
+    date: date
+
+def trade_rows(c):
+    return c.execute("SELECT * FROM trades ORDER BY created,id").fetchall()
+
+def summarize_trades(rows):
+    positions={}
+    for r in rows:
+        p=positions.setdefault(r["symbol"],dict(quantity=Decimal(0),cost=Decimal(0),realized=Decimal(0),closed_cost=Decimal(0),bought=Decimal(0),sold=Decimal(0),open=False))
+        amount=Decimal(r["cents"])/100
+        fee=Decimal(r["fee_cents"])/100
+        if r["side"]=="buy":
+            p["bought"]+=amount+fee
+            p["cost"]+=amount+fee
+            p["quantity"]+=Decimal(r["quantity"])
+            p["open"]=True
+        else:
+            if not p["open"]:raise ValueError("Venta sin compra abierta")
+            q=Decimal(r["quantity"])
+            if r["price_eur"]=="cash-close":
+                basis=p["cost"]
+                p["quantity"]=Decimal(0)
+                p["open"]=False
+            else:
+                if p["quantity"]<=0 or q>p["quantity"]:raise ValueError("Venta histórica incompatible")
+                basis=p["cost"]*q/p["quantity"]
+                p["quantity"]-=q
+                p["open"]=p["quantity"]>0
+            p["cost"]-=basis
+            p["sold"]+=amount-fee
+            p["closed_cost"]+=basis
+            p["realized"]+=amount-fee-basis
+    return positions
 
 @app.get("/health")
 def health():
@@ -44,42 +77,28 @@ def health():
 
 @app.get("/api/trades", dependencies=[Depends(auth)])
 def trades():
-    with closing(db()) as c, c:
-        return [dict(r) for r in c.execute("SELECT * FROM trades ORDER BY id DESC")]
+    with closing(db()) as c,c:
+        return [dict(r) for r in reversed(trade_rows(c))]
 
 @app.post("/api/trades", dependencies=[Depends(auth)])
 def trade(t: Trade):
     if t.symbol not in SYMBOLS and t.symbol not in LEGACY_SYMBOLS:
-        raise HTTPException(400, "Unknown symbol")
-    if t.side == "sell" and t.fee_eur > t.amount_eur:
-        raise HTTPException(400, "Fee exceeds proceeds")
-    q = t.amount_eur / t.execution_price_eur
-    with closing(db()) as c, c:
+        raise HTTPException(400,"Empresa desconocida")
+    tz=ZoneInfo("Europe/Madrid")
+    if t.date>datetime.now(tz).date():raise HTTPException(400,"Fecha futura")
+    created=int(datetime.combine(t.date,day_time(23,59,59),tz).timestamp())
+    with closing(db()) as c,c:
         c.execute("BEGIN IMMEDIATE")
-        held = sum((Decimal(r["quantity"]) * (1 if r["side"] == "buy" else -1) for r in c.execute("SELECT quantity,side FROM trades WHERE symbol=?", (t.symbol,))), Decimal(0))
-        if t.side == "sell" and q > held:
-            raise HTTPException(400, "Insufficient holdings")
-        cur = c.execute("INSERT INTO trades(symbol,side,cents,fee_cents,price_eur,quantity,created) VALUES(?,?,?,?,?,?,?)", (t.symbol,t.side,int(t.amount_eur*100),int(t.fee_eur*100),str(t.execution_price_eur),str(q),int(time.time())))
+        cur=c.execute("INSERT INTO trades(symbol,side,cents,fee_cents,price_eur,quantity,created) VALUES(?,?,?,?,?,?,?)",(t.symbol,t.side,int(t.amount_eur*100),0,"cash-close","0",created))
+        try:summarize_trades(trade_rows(c))
+        except ValueError as e:raise HTTPException(400,str(e))
         return {"id":cur.lastrowid}
 
 @app.get("/api/portfolio", dependencies=[Depends(auth)])
 def portfolio():
-    positions = {}
-    with closing(db()) as c, c:
-        for r in c.execute("SELECT * FROM trades ORDER BY id"):
-            p = positions.setdefault(r["symbol"], {"quantity":Decimal(0),"cost":Decimal(0),"realized":Decimal(0)})
-            q = Decimal(r["quantity"])
-            amount = Decimal(r["cents"])/100
-            fee = Decimal(r["fee_cents"])/100
-            if r["side"] == "buy":
-                p["quantity"] += q
-                p["cost"] += amount+fee
-            else:
-                basis = p["cost"] * q / p["quantity"]
-                p["realized"] += amount-fee-basis
-                p["cost"] -= basis
-                p["quantity"] -= q
-    return {s:{k:str(v) for k,v in p.items()} for s,p in positions.items()}
+    with closing(db()) as c,c:
+        positions=summarize_trades(trade_rows(c))
+    return {s:{**{k:str(v) for k,v in p.items() if k not in ("open","quantity")},"quantity":"1" if p["open"] else "0","return_pct":str(p["realized"]*100/p["closed_cost"]) if p["closed_cost"] else None} for s,p in positions.items()}
 
 @app.get("/api/quotes", dependencies=[Depends(auth)])
 async def quotes():
