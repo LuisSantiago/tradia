@@ -251,3 +251,19 @@ async def refresh_market():
             import json
             c.execute("INSERT OR REPLACE INTO refresh_log VALUES(?,?)",(int(time.time()),json.dumps(result)))
         return result
+
+@app.post("/api/scrape/{symbol}", dependencies=[Depends(auth)])
+async def scrape_symbol(symbol:str):
+    from . import web_quotes
+    if symbol not in NAMES:raise HTTPException(404,"Activo desconocido")
+    currency=providers.EU.get(symbol,(symbol,None,"USD"))[2]
+    attempts=await web_quotes.recover(db,symbol,currency)
+    q=providers.read(db).get(symbol,{})
+    return {"attempts":attempts,"quote":q,"fresh":0<=time.time()-providers.stamp(q)<=180}
+
+@app.get("/api/sources", dependencies=[Depends(auth)])
+def source_status():
+    from . import web_quotes
+    with closing(db()) as c,c:
+        web_quotes.setup(c)
+        return {"enabled":sorted(web_quotes.enabled()),"attempts":[dict(r) for r in c.execute("SELECT * FROM source_attempts ORDER BY id DESC LIMIT 100")]}
