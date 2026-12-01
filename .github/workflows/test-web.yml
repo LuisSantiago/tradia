@@ -1,0 +1,25 @@
+name: Test web
+on:
+  push:
+    paths:
+      - 'backend/**'
+      - 'Dockerfile'
+      - 'requirements.txt'
+      - '.github/workflows/test-web.yml'
+  workflow_dispatch:
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t tradia-test .
+      - run: docker run --rm tradia-test python -m compileall -q /app/backend
+      - run: |
+          docker run -d --name tradia-test -p 127.0.0.1:8000:8000 -e APP_PASSWORD=test-only tradia-test
+          for i in $(seq 1 30); do curl -fsS http://localhost:8000/health && break; sleep 1; done
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/api/quotes)" = 401
+          for path in / /api/quotes /api/instruments /api/reviews /api/history/MSFT /api/analysis/MSFT /api/backtest/MSFT /api/ai/reports; do
+            curl -fsS -u admin:test-only "http://localhost:8000$path" >/dev/null || exit 1
+          done
+      - if: always()
+        run: docker logs tradia-test || true
