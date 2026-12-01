@@ -160,3 +160,19 @@ def ai_reports():
     with closing(db()) as c,c:
         ai.setup(c)
         return [dict(r) for r in c.execute("SELECT id,created,model,report FROM ai_reports ORDER BY id DESC LIMIT 20")]
+
+@app.post("/api/history/import", dependencies=[Depends(auth)])
+async def import_history(days: int=7):
+    from .backfill import import_history
+    if days not in (7,30,90):raise HTTPException(400,"Periodo inválido")
+    try:return await import_history(db,SYMBOLS,days)
+    except ValueError as e:raise HTTPException(400,str(e))
+    except httpx.HTTPError:raise HTTPException(502,"No se pudo completar la importación")
+
+@app.get("/api/backtest/{symbol}", dependencies=[Depends(auth)])
+def backtest(symbol:str):
+    from .backtest import evaluate
+    if symbol not in SYMBOLS:raise HTTPException(404,"Unknown instrument")
+    with closing(db()) as c,c:
+        providers.setup(c)
+        return evaluate(c,symbol)
