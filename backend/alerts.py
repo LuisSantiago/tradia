@@ -54,7 +54,9 @@ async def scan(db, symbols):
                 elif change<=-2:msg=f"Cae {change:.2f}%; esperar confirmación de recuperación."
                 else:msg=f"Variación {change:+.2f}%; sin señal de rebote tras caída relevante."
             c.execute("INSERT OR REPLACE INTO reviews VALUES(?,?,?)",(symbol,now,msg))
-        c.execute("DELETE FROM samples WHERE ts<?",(now-86400,))
+            c.execute("CREATE TABLE IF NOT EXISTS review_history(symbol TEXT, created INTEGER, message TEXT, PRIMARY KEY(symbol,created))")
+            c.execute("INSERT OR IGNORE INTO review_history VALUES(?,?,?)",(symbol,now,msg))
+
 
 async def loop(db,symbols):
     from .backfill import import_history
