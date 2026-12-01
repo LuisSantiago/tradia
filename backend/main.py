@@ -93,12 +93,16 @@ def home():
 
 @app.on_event("startup")
 async def start_scanner():
+    from . import live,global_history
     app.state.scanner = asyncio.create_task(alerts.loop(db, SYMBOLS))
+    app.state.stream = asyncio.create_task(live.stream(db,SYMBOLS))
+    app.state.history = asyncio.create_task(global_history.loop(db,SYMBOLS))
 
 @app.on_event("shutdown")
 async def stop_scanner():
-    app.state.scanner.cancel()
-    await asyncio.gather(app.state.scanner, return_exceptions=True)
+    tasks=[app.state.scanner,app.state.stream,app.state.history]
+    for task in tasks:task.cancel()
+    await asyncio.gather(*tasks,return_exceptions=True)
 
 @app.get("/api/alerts", dependencies=[Depends(auth)])
 def list_alerts(after: int = 0):
@@ -267,3 +271,29 @@ def source_status():
     with closing(db()) as c,c:
         web_quotes.setup(c)
         return {"enabled":sorted(web_quotes.enabled()),"attempts":[dict(r) for r in c.execute("SELECT * FROM source_attempts ORDER BY id DESC LIMIT 100")]}
+
+from fastapi import WebSocket, WebSocketDisconnect
+import base64
+@app.websocket("/ws/quotes")
+async def quote_socket(ws:WebSocket):
+    from . import live
+    expected=os.getenv("APP_USERNAME","admin")+":"+os.getenv("APP_PASSWORD","")
+    supplied=ws.headers.get("authorization","")
+    if not os.getenv("APP_PASSWORD") or not hmac.compare_digest(supplied.encode(),b"Basic "+base64.b64encode(expected.encode())):
+        await ws.close(code=1008);return
+    await ws.accept()
+    try:
+        last=None
+        while True:
+            payload={"snapshots":providers.read(db),"stream":live.state}
+            if payload!=last:
+                await ws.send_json(payload)
+                import copy
+                last=copy.deepcopy(payload)
+            await asyncio.sleep(5)
+    except (WebSocketDisconnect,RuntimeError):pass
+
+@app.get("/api/stream",dependencies=[Depends(auth)])
+def stream_status():
+    from . import live
+    return live.state
