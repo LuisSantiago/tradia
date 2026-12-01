@@ -128,9 +128,7 @@ async def recover(db,s,currency,test_all=False):
                     setup(c);providers.setup(c)
                     c.execute("INSERT INTO source_attempts(symbol,source,ts,status,elapsed_ms,quote_ts) VALUES(?,?,?,?,?,?)",(s,source,now,status,int((time.monotonic()-start)*1000),providers.stamp(q) if q else None))
                     if q:
-                        import json
-                        c.execute("INSERT OR IGNORE INTO quote_history VALUES(?,?,?,?,?,?)",(s,t,p,currency,q["source"],prev))
-                        c.execute("INSERT INTO quotes_cache VALUES(?,?,?) ON CONFLICT(symbol) DO UPDATE SET payload=excluded.payload,ts=excluded.ts WHERE excluded.ts>quotes_cache.ts",(s,json.dumps(q),t))
+                        providers.store_quote(c,s,q)
                 results.append({"source":source,"status":status,"timestamp":providers.stamp(q) if q else None})
                 if q and not test_all and time.time()-t<=180:break
         return results
