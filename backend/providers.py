@@ -2,6 +2,7 @@ import os,time,json,logging
 from datetime import datetime,timezone
 from contextlib import closing
 import httpx
+from . import public_sources
 
 EU={"IBE.MC":("IBE","BME","EUR"),"ELE.MC":("ELE","BME","EUR"),"REP.MC":("REP","BME","EUR"),"NESN.SW":("NESN","SIX","CHF")}
 cooldown={}
@@ -61,6 +62,16 @@ async def refresh(db,symbols):
                     candidate=normalize(q["c"],q["t"],q["pc"],"Finnhub","USD")
                     if stamp(candidate)>stamp(fresh.get(s,{})):fresh[s]=candidate
                 except (KeyError,TypeError,ValueError):pass
+            if os.getenv("ENABLE_PUBLIC_SCRAPING","true").lower()=="true" and now-max(stamp(fresh.get(s,{})),stamp(cached.get(s,{})))>180 and cooldown.get("scrape",0)<=now and cooldown.get("scrape:"+s,0)<=now:
+                cooldown["scrape:"+s]=now+300
+                try:
+                    currency=EU.get(s,(s,None,"USD"))[2]
+                    p,t,prev=await public_sources.scrape(client,s,currency)
+                    candidate=normalize(p,t,prev,"Yahoo Finance (web)",currency)
+                    if t>stamp(fresh.get(s,{})):fresh[s]=candidate
+                except httpx.HTTPStatusError:
+                    cooldown["scrape"]=now+1800
+                except (httpx.HTTPError,ValueError,KeyError,OverflowError):pass
     with closing(db()) as c,c:
         setup(c)
         for s,q in fresh.items():
