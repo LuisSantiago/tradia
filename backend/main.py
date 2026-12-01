@@ -341,8 +341,11 @@ async def tradingview_webhook(token:str,request:Request):
         providers.setup(c)
         c.execute("CREATE TABLE IF NOT EXISTS tradingview_events(symbol TEXT,ts INTEGER,price REAL,currency TEXT,exchange TEXT,received INTEGER,PRIMARY KEY(symbol,ts,price,exchange))")
         cur=c.execute("INSERT OR IGNORE INTO tradingview_events VALUES(?,?,?,?,?,?)",(symbol,t,p,currency,exchange,int(time.time())))
-        c.execute("INSERT OR IGNORE INTO quote_history VALUES(?,?,?,?,?,?)",(symbol,t,p,currency,"TradingView alert",None))
-        return {"ok":True,"symbol":symbol,"duplicate":cur.rowcount==0}
+        duplicate=cur.rowcount==0
+        q=providers.normalize(p,t,None,"TradingView alert",currency)
+        q["kind"]="alert_close"
+        updated=providers.store_quote(c,symbol,q) if not duplicate else False
+        return {"ok":True,"symbol":symbol,"duplicate":duplicate,"updated_latest":updated}
 
 @app.get("/api/tradingview",dependencies=[Depends(auth)])
 def tradingview_status():
