@@ -79,4 +79,11 @@ async def refresh(db,symbols):
             if 0<t<=now+30 and t>=stamp(cached.get(s,{})):
                 c.execute("INSERT OR REPLACE INTO quotes_cache VALUES(?,?,?)",(s,json.dumps(q),t))
                 c.execute("INSERT OR IGNORE INTO quote_history VALUES(?,?,?,?,?,?)",(s,t,q["latestTrade"]["p"],q.get("currency","USD"),q.get("source","unknown"),(q.get("prevDailyBar") or {}).get("c")))
+    from . import web_quotes
+    if os.getenv("ENABLE_PUBLIC_SCRAPING","true").lower()=="true":
+        latest=read(db)
+        candidates=[s for s in symbols if now-stamp(latest.get(s,{}))>180 and cooldown.get("extra:"+s,0)<=now]
+        for s in candidates[:2]:
+            cooldown["extra:"+s]=now+300
+            await web_quotes.recover(db,s,EU.get(s,(s,None,"USD"))[2])
     return read(db)
