@@ -43,7 +43,7 @@ async def refresh(db,symbols):
         missing=[s for s in symbols if now-max(stamp(fresh.get(s,{})),stamp(cached.get(s,{})))>180]
         # Bound fallback requests: rotate across symbols, at most four per minute.
         missing.sort(key=lambda s:(cooldown.get("symbol:"+s,0)>now,stamp(cached.get(s,{}))))
-        for s in missing[:4]:
+        for s in [x for x in missing if cooldown.get("symbol:"+x,0)<=now][:4]:
             cooldown["symbol:"+s]=now+300
             td=os.getenv("TWELVE_DATA_API_KEY")
             if td:
@@ -66,16 +66,6 @@ async def refresh(db,symbols):
                 from .global_history import eod_quote
                 candidate=await eod_quote(client,s)
                 if candidate and stamp(candidate)>stamp(fresh.get(s,{})):fresh[s]=candidate
-            if os.getenv("ENABLE_PUBLIC_SCRAPING","true").lower()=="true" and now-max(stamp(fresh.get(s,{})),stamp(cached.get(s,{})))>180 and cooldown.get("scrape",0)<=now and cooldown.get("scrape:"+s,0)<=now:
-                cooldown["scrape:"+s]=now+300
-                try:
-                    currency=EU.get(s,(s,None,"USD"))[2]
-                    p,t,prev=await public_sources.scrape(client,s,currency)
-                    candidate=normalize(p,t,prev,"Yahoo Finance (web)",currency)
-                    if t>stamp(fresh.get(s,{})):fresh[s]=candidate
-                except httpx.HTTPStatusError:
-                    cooldown["scrape"]=now+1800
-                except (httpx.HTTPError,ValueError,KeyError,OverflowError):pass
     with closing(db()) as c,c:
         setup(c)
         for s,q in fresh.items():
@@ -88,7 +78,8 @@ async def refresh(db,symbols):
         latest=read(db)
         from .alerts import session
         candidates=[s for s in symbols if (session(s) or not latest.get(s)) and now-stamp(latest.get(s,{}))>180 and cooldown.get("extra:"+s,0)<=now]
-        for s in candidates[:2]:
+        candidates.sort(key=lambda s:cooldown.get("extra:"+s,0))
+        for s in candidates[:4]:
             cooldown["extra:"+s]=now+300
             await web_quotes.recover(db,s,EU.get(s,(s,None,"USD"))[2])
     return read(db)
