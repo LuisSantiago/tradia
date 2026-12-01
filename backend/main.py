@@ -27,6 +27,7 @@ def db():
     os.makedirs("/data", exist_ok=True)
     conn = sqlite3.connect("/data/tradia.db", timeout=10)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("CREATE TABLE IF NOT EXISTS trades (id INTEGER PRIMARY KEY, symbol TEXT NOT NULL, side TEXT NOT NULL, cents INTEGER NOT NULL, fee_cents INTEGER NOT NULL, price_eur TEXT NOT NULL, quantity TEXT NOT NULL, created INTEGER NOT NULL)")
     return conn
 
@@ -107,13 +108,20 @@ def list_alerts(after: int = 0):
 
 @app.get("/api/fx", dependencies=[Depends(auth)])
 async def fx():
+    with closing(db()) as c,c:
+        c.execute("CREATE TABLE IF NOT EXISTS fx_history(date TEXT PRIMARY KEY, rate REAL, fetched INTEGER)")
+        old=c.execute("SELECT date,rate,fetched FROM fx_history ORDER BY fetched DESC LIMIT 1").fetchone()
+    if old and time.time()-old[2]<3600:return {"usd_eur":old[1],"date":old[0]}
     try:
         async with httpx.AsyncClient(timeout=10) as client:
             r=await client.get("https://api.frankfurter.dev/v1/latest",params={"base":"USD","symbols":"EUR"})
             r.raise_for_status()
             data=r.json()
+            with closing(db()) as c,c:
+                c.execute("INSERT OR REPLACE INTO fx_history VALUES(?,?,?)",(data["date"],data["rates"]["EUR"],int(time.time())))
             return {"usd_eur":data["rates"]["EUR"],"date":data["date"]}
     except (httpx.HTTPError, KeyError, ValueError):
+        if old:return {"usd_eur":old[1],"date":old[0],"stale":True}
         raise HTTPException(502,"FX unavailable")
 
 @app.get("/api/instruments", dependencies=[Depends(auth)])
@@ -207,18 +215,39 @@ def sparklines(period: Literal["today","previous","7d","30d"]="today"):
     return output
 
 @app.get("/api/news/{symbol}", dependencies=[Depends(auth)])
-async def company_news(symbol: str):
+async def company_news(symbol: str, force: bool=False):
     from . import public_sources
     import json
     if symbol not in NAMES:raise HTTPException(404,"Unknown instrument")
     with closing(db()) as c,c:
         c.execute("CREATE TABLE IF NOT EXISTS news_cache(symbol TEXT PRIMARY KEY, ts INTEGER, payload TEXT)")
         cached=c.execute("SELECT ts,payload FROM news_cache WHERE symbol=?",(symbol,)).fetchone()
-    if cached and time.time()-cached[0]<900:return {"items":json.loads(cached[1]),"cached":True}
+    if cached and time.time()-cached[0]<(60 if force else 900):return {"items":json.loads(cached[1]),"cached":True}
     try:items=await public_sources.news(symbol,NAMES[symbol])
     except Exception:
         if cached:return {"items":json.loads(cached[1]),"stale":True}
         raise HTTPException(502,"Noticias no disponibles")
     with closing(db()) as c,c:
         c.execute("INSERT OR REPLACE INTO news_cache VALUES(?,?,?)",(symbol,int(time.time()),json.dumps(items)))
+        c.execute("CREATE TABLE IF NOT EXISTS news_history(symbol TEXT, url TEXT, payload TEXT, fetched INTEGER, PRIMARY KEY(symbol,url))")
+        c.executemany("INSERT OR IGNORE INTO news_history VALUES(?,?,?,?)",[(symbol,x["url"],json.dumps(x),int(time.time())) for x in items])
     return {"items":items}
+
+market_lock=asyncio.Lock()
+@app.post("/api/market/refresh", dependencies=[Depends(auth)])
+async def refresh_market():
+    from .backfill import import_history
+    if market_lock.locked():return {"status":"busy"}
+    async with market_lock:
+        with closing(db()) as c,c:
+            c.execute("CREATE TABLE IF NOT EXISTS refresh_log(ts INTEGER PRIMARY KEY, result TEXT)")
+            last=c.execute("SELECT MAX(ts) FROM refresh_log").fetchone()[0]
+        if last and time.time()-last<60:return {"status":"cached"}
+        q=await providers.refresh(db,SYMBOLS)
+        result={"status":"updated","fresh":sum(0<=time.time()-providers.stamp(x)<=180 for x in q.values()),"total":len(SYMBOLS)}
+        try:result["history"]=await import_history(db,SYMBOLS,7)
+        except (ValueError,httpx.HTTPError):result["history"]="unavailable"
+        with closing(db()) as c,c:
+            import json
+            c.execute("INSERT OR REPLACE INTO refresh_log VALUES(?,?)",(int(time.time()),json.dumps(result)))
+        return result
