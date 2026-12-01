@@ -11,7 +11,10 @@ from . import alerts
 
 app = FastAPI(title="Tradia", docs_url=None, redoc_url=None, openapi_url=None)
 security = HTTPBasic()
-SYMBOLS = "NVDA AMD AVGO INTC MU ARM TSM ASML AAPL MSFT GOOG AMZN META ORCL PLTR CRM SNOW DDOG AI PATH NOW CRWD TSLA UBER RIVN NIO NFLX DIS COIN HOOD SOFI JPM GS PYPL IONQ RGTI QBTS RKLB SMCI MARA".split()
+NAMES = {"MSFT":"Microsoft","META":"Meta Platforms","MA":"Mastercard","INTC":"Intel","IBM":"IBM","SAN":"Banco Santander (ADR)","AAPL":"Apple","AMD":"AMD","GOOGL":"Alphabet (A)","WDC":"Western Digital","V":"Visa","UBER":"Uber","TSM":"TSMC (ADR)","TSLA":"Tesla","TTWO":"Take-Two Interactive","STX":"Seagate Technology","SNDK":"SanDisk","PLTR":"Palantir Technologies","NVDA":"Nvidia","AMZN":"Amazon","AVGO":"Broadcom","ASML":"ASML (ADR)","ORCL":"Oracle","MU":"Micron Technology","JPM":"JPMorgan Chase","GS":"Goldman Sachs","BAC":"Bank of America","XOM":"ExxonMobil","CVX":"Chevron","KO":"Coca-Cola","PEP":"PepsiCo","WMT":"Walmart","COST":"Costco","NFLX":"Netflix","DIS":"Disney","QCOM":"Qualcomm","CSCO":"Cisco","AMAT":"Applied Materials","JNJ":"Johnson & Johnson","PG":"Procter & Gamble"}
+WATCH_ONLY = {"IBE.MC":"Iberdrola","ELE.MC":"Endesa","REP.MC":"Repsol","NESN.SW":"Nestlé","IBEX-PENDING":"IBEX 35 EUR (Acc)","SP500-PENDING":"S&P 500 USD (Acc)","ANTHROPIC-PENDING":"Anthropic"}
+SYMBOLS = list(NAMES)
+LEGACY_SYMBOLS = "NVDA AMD AVGO INTC MU ARM TSM ASML AAPL MSFT GOOG AMZN META ORCL PLTR CRM SNOW DDOG AI PATH NOW CRWD TSLA UBER RIVN NIO NFLX DIS COIN HOOD SOFI JPM GS PYPL IONQ RGTI QBTS RKLB SMCI MARA".split()
 
 def auth(c: HTTPBasicCredentials = Depends(security)):
     user = os.getenv("APP_USERNAME", "admin")
@@ -44,7 +47,7 @@ def trades():
 
 @app.post("/api/trades", dependencies=[Depends(auth)])
 def trade(t: Trade):
-    if t.symbol not in SYMBOLS:
+    if t.symbol not in SYMBOLS and t.symbol not in LEGACY_SYMBOLS:
         raise HTTPException(400, "Unknown symbol")
     if t.side == "sell" and t.fee_eur > t.amount_eur:
         raise HTTPException(400, "Fee exceeds proceeds")
@@ -120,3 +123,7 @@ async def fx():
             return {"usd_eur":data["rates"]["EUR"],"date":data["date"]}
     except (httpx.HTTPError, KeyError, ValueError):
         raise HTTPException(502,"FX unavailable")
+
+@app.get("/api/instruments", dependencies=[Depends(auth)])
+def instruments():
+    return {"active":NAMES,"watch_only":WATCH_ONLY,"legacy":LEGACY_SYMBOLS}
