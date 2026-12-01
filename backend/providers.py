@@ -41,8 +41,9 @@ async def refresh(db,symbols):
                     fresh[s]={**q,"source":"Alpaca IEX","currency":"USD"}
         missing=[s for s in symbols if now-max(stamp(fresh.get(s,{})),stamp(cached.get(s,{})))>180]
         # Bound fallback requests: rotate across symbols, at most four per minute.
-        missing.sort(key=lambda s:stamp(cached.get(s,{})))
+        missing.sort(key=lambda s:(cooldown.get("symbol:"+s,0)>now,stamp(cached.get(s,{}))))
         for s in missing[:4]:
+            cooldown["symbol:"+s]=now+300
             td=os.getenv("TWELVE_DATA_API_KEY")
             if td:
                 ticker,exchange,currency=EU.get(s,(s,None,"USD"))
