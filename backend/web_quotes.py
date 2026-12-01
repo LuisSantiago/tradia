@@ -8,7 +8,7 @@ lock=asyncio.Lock()
 cooldowns={}
 def setup(c):
     c.execute("CREATE TABLE IF NOT EXISTS source_attempts(id INTEGER PRIMARY KEY,symbol TEXT,source TEXT,ts INTEGER,status TEXT,elapsed_ms INTEGER,quote_ts INTEGER)")
-SOURCES=("nasdaq","google","yfinance","yahoo","bing","stooq")
+SOURCES=("nasdaq","google","yfinance","yahoo","bing","stooq","alpha_vantage","fmp","marketstack")
 failures={}
 def enabled(db):
     with closing(db()) as c,c:
@@ -85,13 +85,32 @@ async def google(client,s):
     expected="CHF" if s.endswith(".SW") else "EUR" if s.endswith(".MC") else "USD"
     if a["data-currency-code"]!=expected:raise ValueError("currency mismatch")
     return float(a["data-last-price"]),int(a["data-last-normal-market-timestamp"]),None
-async def recover(db,s,currency):
+async def extra_api(client,s,currency,source):
+    from . import providers
+    key=os.getenv({"alpha_vantage":"ALPHA_VANTAGE_API_KEY","fmp":"FMP_API_KEY","marketstack":"MARKETSTACK_API_KEY"}[source])
+    if not key or s in providers.EU:raise ValueError("not configured or unsupported market")
+    if source=="alpha_vantage":
+        # Daily quote lacks an intraday timestamp; never relabel it as live.
+        raise ValueError("daily only")
+    if source=="fmp":
+        r=await client.get("https://financialmodelingprep.com/stable/quote",params={"symbol":s,"apikey":key})
+        r.raise_for_status();a=r.json()[0]
+        if a["symbol"]!=s:raise ValueError("symbol mismatch")
+        return float(a["price"]),int(a["timestamp"]),a.get("previousClose")
+    r=await client.get("https://api.marketstack.com/v2/intraday/latest",params={"symbols":s,"access_key":key})
+    r.raise_for_status();a=r.json()["data"][0]
+    if a["symbol"]!=s:raise ValueError("symbol mismatch")
+    t=datetime.fromisoformat(a["date"].replace("Z","+00:00"))
+    if t.tzinfo is None:raise ValueError("missing timezone")
+    return float(a["last"]),int(t.timestamp()),None
+
+async def recover(db,s,currency,test_all=False):
     from . import providers
     async with lock:
         results=[]
         async with httpx.AsyncClient(timeout=8,follow_redirects=False,headers={"User-Agent":"Tradia personal dashboard"}) as client:
-            for source,fn in [("nasdaq",lambda:nasdaq(client,s)),("google",lambda:google(client,s)),("yfinance",lambda:yahoo_library(s,currency)),("yahoo",lambda:public_sources.scrape(client,s,currency)),("bing",lambda:bing(client,s,currency)),("stooq",lambda:stooq(client,s,currency))]:
-                if source not in enabled(db) or (source=="nasdaq" and "." in s):continue
+            for source,fn in [("nasdaq",lambda:nasdaq(client,s)),("google",lambda:google(client,s)),("yfinance",lambda:yahoo_library(s,currency)),("yahoo",lambda:public_sources.scrape(client,s,currency)),("bing",lambda:bing(client,s,currency)),("stooq",lambda:stooq(client,s,currency))]+[(k,lambda k=k:extra_api(client,s,currency,k)) for k in ("alpha_vantage","fmp","marketstack")]:
+                if source not in enabled(db) or (source in ("alpha_vantage","fmp","marketstack") and not os.getenv({"alpha_vantage":"ALPHA_VANTAGE_API_KEY","fmp":"FMP_API_KEY","marketstack":"MARKETSTACK_API_KEY"}[source])) or (source=="nasdaq" and "." in s):continue
                 now=int(time.time());start=time.monotonic();q=None
                 if cooldowns.get(source,0)>now or cooldowns.get((source,s),0)>now:continue
                 cooldowns[source,s]=now+300
@@ -113,4 +132,5 @@ async def recover(db,s,currency):
                         c.execute("INSERT OR IGNORE INTO quote_history VALUES(?,?,?,?,?,?)",(s,t,p,currency,q["source"],prev))
                         c.execute("INSERT INTO quotes_cache VALUES(?,?,?) ON CONFLICT(symbol) DO UPDATE SET payload=excluded.payload,ts=excluded.ts WHERE excluded.ts>quotes_cache.ts",(s,json.dumps(q),t))
                 results.append({"source":source,"status":status,"timestamp":providers.stamp(q) if q else None})
+                if q and not test_all and time.time()-t<=180:break
         return results
