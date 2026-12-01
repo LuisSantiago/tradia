@@ -257,11 +257,11 @@ async def refresh_market():
         return result
 
 @app.post("/api/scrape/{symbol}", dependencies=[Depends(auth)])
-async def scrape_symbol(symbol:str):
+async def scrape_symbol(symbol:str,test_all:bool=False):
     from . import web_quotes
     if symbol not in NAMES:raise HTTPException(404,"Activo desconocido")
     currency=providers.EU.get(symbol,(symbol,None,"USD"))[2]
-    attempts=await web_quotes.recover(db,symbol,currency)
+    attempts=await web_quotes.recover(db,symbol,currency,test_all=test_all)
     q=providers.read(db).get(symbol,{})
     return {"attempts":attempts,"quote":q,"fresh":0<=time.time()-providers.stamp(q)<=180}
 
