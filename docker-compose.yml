@@ -15,6 +15,9 @@ services:
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
       DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-flash}
       WEB_QUOTE_SOURCES: ${WEB_QUOTE_SOURCES:-yahoo}
+      ENABLE_YFINANCE: ${ENABLE_YFINANCE:-false}
+      EODHD_API_KEY: ${EODHD_API_KEY:-}
+      ENABLE_PUBLIC_SCRAPING: ${ENABLE_PUBLIC_SCRAPING:-true}
     expose:
       - "8000"
     volumes:
