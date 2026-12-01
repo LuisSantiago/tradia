@@ -7,12 +7,13 @@ from typing import Literal
 import httpx
 import asyncio
 from contextlib import closing
-from . import alerts
+from . import alerts, providers
 
 app = FastAPI(title="Tradia", docs_url=None, redoc_url=None, openapi_url=None)
 security = HTTPBasic()
 NAMES = {"MSFT":"Microsoft","META":"Meta Platforms","MA":"Mastercard","INTC":"Intel","IBM":"IBM","SAN":"Banco Santander (ADR)","AAPL":"Apple","AMD":"AMD","GOOGL":"Alphabet (A)","WDC":"Western Digital","V":"Visa","UBER":"Uber","TSM":"TSMC (ADR)","TSLA":"Tesla","TTWO":"Take-Two Interactive","STX":"Seagate Technology","SNDK":"SanDisk","PLTR":"Palantir Technologies","NVDA":"Nvidia","AMZN":"Amazon","AVGO":"Broadcom","ASML":"ASML (ADR)","ORCL":"Oracle","MU":"Micron Technology","JPM":"JPMorgan Chase","GS":"Goldman Sachs","BAC":"Bank of America","XOM":"ExxonMobil","CVX":"Chevron","KO":"Coca-Cola","PEP":"PepsiCo","WMT":"Walmart","COST":"Costco","NFLX":"Netflix","DIS":"Disney","QCOM":"Qualcomm","CSCO":"Cisco","AMAT":"Applied Materials","JNJ":"Johnson & Johnson","PG":"Procter & Gamble"}
 WATCH_ONLY = {"IBE.MC":"Iberdrola","ELE.MC":"Endesa","REP.MC":"Repsol","NESN.SW":"Nestlé","IBEX-PENDING":"IBEX 35 EUR (Acc)","SP500-PENDING":"S&P 500 USD (Acc)","ANTHROPIC-PENDING":"Anthropic"}
+NAMES.update({s:WATCH_ONLY.pop(s) for s in providers.EU})
 SYMBOLS = list(NAMES)
 LEGACY_SYMBOLS = "NVDA AMD AVGO INTC MU ARM TSM ASML AAPL MSFT GOOG AMZN META ORCL PLTR CRM SNOW DDOG AI PATH NOW CRWD TSLA UBER RIVN NIO NFLX DIS COIN HOOD SOFI JPM GS PYPL IONQ RGTI QBTS RKLB SMCI MARA".split()
 
@@ -81,16 +82,7 @@ def portfolio():
 
 @app.get("/api/quotes", dependencies=[Depends(auth)])
 async def quotes():
-    key, secret = os.getenv("ALPACA_API_KEY"), os.getenv("ALPACA_SECRET_KEY")
-    if not key or not secret:
-        raise HTTPException(503,"Market data credentials missing")
-    try:
-        async with httpx.AsyncClient(timeout=15) as client:
-            response = await client.get("https://data.alpaca.markets/v2/stocks/snapshots", params={"symbols":",".join(SYMBOLS),"feed":"iex"},headers={"APCA-API-KEY-ID":key,"APCA-API-SECRET-KEY":secret})
-            response.raise_for_status()
-            return {"feed":"iex","currency":"USD","snapshots":response.json()}
-    except httpx.HTTPError:
-        raise HTTPException(502,"Market data unavailable")
+    return {"snapshots":providers.read(db),"feed":"multi"}
 
 @app.get("/", dependencies=[Depends(auth)])
 def home():
@@ -127,3 +119,10 @@ async def fx():
 @app.get("/api/instruments", dependencies=[Depends(auth)])
 def instruments():
     return {"active":NAMES,"watch_only":WATCH_ONLY,"legacy":LEGACY_SYMBOLS}
+
+@app.get("/api/reviews", dependencies=[Depends(auth)])
+def reviews():
+    with closing(db()) as c,c:
+        c.execute("CREATE TABLE IF NOT EXISTS reviews(symbol TEXT PRIMARY KEY, created INTEGER, message TEXT)")
+        return [dict(r) for r in c.execute("SELECT * FROM reviews ORDER BY created DESC,symbol")]
+
