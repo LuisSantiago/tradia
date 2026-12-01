@@ -7,6 +7,8 @@ EU={"IBE.MC":("IBE","BME","EUR"),"ELE.MC":("ELE","BME","EUR"),"REP.MC":("REP","B
 cooldown={}
 def setup(c):
     c.execute("CREATE TABLE IF NOT EXISTS quotes_cache(symbol TEXT PRIMARY KEY, payload TEXT NOT NULL, ts INTEGER NOT NULL)")
+    c.execute("CREATE TABLE IF NOT EXISTS quote_history(symbol TEXT, ts INTEGER, price REAL, currency TEXT, source TEXT, previous_close REAL, PRIMARY KEY(symbol,ts,source))")
+    c.execute("CREATE INDEX IF NOT EXISTS quote_history_symbol_ts ON quote_history(symbol,ts)")
 def read(db):
     with closing(db()) as c,c:
         setup(c)
@@ -64,4 +66,5 @@ async def refresh(db,symbols):
             t=stamp(q)
             if 0<t<=now+30 and t>=stamp(cached.get(s,{})):
                 c.execute("INSERT OR REPLACE INTO quotes_cache VALUES(?,?,?)",(s,json.dumps(q),t))
+                c.execute("INSERT OR IGNORE INTO quote_history VALUES(?,?,?,?,?,?)",(s,t,q["latestTrade"]["p"],q.get("currency","USD"),q.get("source","unknown"),(q.get("prevDailyBar") or {}).get("c")))
     return read(db)
