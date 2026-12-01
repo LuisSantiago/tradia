@@ -126,3 +126,23 @@ def reviews():
         c.execute("CREATE TABLE IF NOT EXISTS reviews(symbol TEXT PRIMARY KEY, created INTEGER, message TEXT)")
         return [dict(r) for r in c.execute("SELECT * FROM reviews ORDER BY created DESC,symbol")]
 
+
+@app.get("/api/history/{symbol}", dependencies=[Depends(auth)])
+def quote_history(symbol: str, days: int = 1):
+    if symbol not in SYMBOLS or days not in (1,7,30,90):
+        raise HTTPException(400,"Invalid instrument or period")
+    with closing(db()) as c,c:
+        providers.setup(c)
+        # Downsample to at most one observation per interval, keeping real timestamps.
+        interval=max(60,days*86400//1200)
+        return [dict(r) for r in c.execute("""SELECT symbol,ts,price,currency,source FROM quote_history
+          WHERE symbol=? AND ts>=? AND rowid IN (SELECT MAX(rowid) FROM quote_history WHERE symbol=? AND ts>=? GROUP BY ts/?)
+          ORDER BY ts""",(symbol,int(time.time())-days*86400,symbol,int(time.time())-days*86400,interval))]
+
+@app.get("/api/analysis/{symbol}", dependencies=[Depends(auth)])
+def risk_analysis(symbol: str):
+    if symbol not in SYMBOLS:raise HTTPException(404,"Unknown instrument")
+    from .analysis import assess
+    with closing(db()) as c,c:
+        providers.setup(c)
+        return assess(c,symbol)
