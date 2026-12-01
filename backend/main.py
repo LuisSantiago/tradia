@@ -5,6 +5,9 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel, Field
 from typing import Literal
 import httpx
+import asyncio
+from contextlib import closing
+from . import alerts
 
 app = FastAPI(title="Tradia", docs_url=None, redoc_url=None, openapi_url=None)
 security = HTTPBasic()
@@ -36,7 +39,7 @@ def health():
 
 @app.get("/api/trades", dependencies=[Depends(auth)])
 def trades():
-    with db() as c:
+    with closing(db()) as c, c:
         return [dict(r) for r in c.execute("SELECT * FROM trades ORDER BY id DESC")]
 
 @app.post("/api/trades", dependencies=[Depends(auth)])
@@ -46,7 +49,7 @@ def trade(t: Trade):
     if t.side == "sell" and t.fee_eur > t.amount_eur:
         raise HTTPException(400, "Fee exceeds proceeds")
     q = t.amount_eur / t.execution_price_eur
-    with db() as c:
+    with closing(db()) as c, c:
         c.execute("BEGIN IMMEDIATE")
         held = sum((Decimal(r["quantity"]) * (1 if r["side"] == "buy" else -1) for r in c.execute("SELECT quantity,side FROM trades WHERE symbol=?", (t.symbol,))), Decimal(0))
         if t.side == "sell" and q > held:
@@ -57,7 +60,7 @@ def trade(t: Trade):
 @app.get("/api/portfolio", dependencies=[Depends(auth)])
 def portfolio():
     positions = {}
-    with db() as c:
+    with closing(db()) as c, c:
         for r in c.execute("SELECT * FROM trades ORDER BY id"):
             p = positions.setdefault(r["symbol"], {"quantity":Decimal(0),"cost":Decimal(0),"realized":Decimal(0)})
             q = Decimal(r["quantity"])
@@ -91,3 +94,29 @@ def home():
     from pathlib import Path
     from fastapi.responses import HTMLResponse
     return HTMLResponse(Path(__file__).with_name("dashboard.html").read_text(encoding="utf-8"), headers={"Cache-Control":"no-store"})
+
+@app.on_event("startup")
+async def start_scanner():
+    app.state.scanner = asyncio.create_task(alerts.loop(db, SYMBOLS))
+
+@app.on_event("shutdown")
+async def stop_scanner():
+    app.state.scanner.cancel()
+    await asyncio.gather(app.state.scanner, return_exceptions=True)
+
+@app.get("/api/alerts", dependencies=[Depends(auth)])
+def list_alerts(after: int = 0):
+    with closing(db()) as c, c:
+        alerts.setup(c)
+        return [dict(r) for r in c.execute("SELECT * FROM alerts WHERE id>? ORDER BY id LIMIT 200",(after,))]
+
+@app.get("/api/fx", dependencies=[Depends(auth)])
+async def fx():
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            r=await client.get("https://api.frankfurter.dev/v1/latest",params={"base":"USD","symbols":"EUR"})
+            r.raise_for_status()
+            data=r.json()
+            return {"usd_eur":data["rates"]["EUR"],"date":data["date"]}
+    except (httpx.HTTPError, KeyError, ValueError):
+        raise HTTPException(502,"FX unavailable")
