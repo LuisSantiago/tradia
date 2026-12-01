@@ -39,8 +39,7 @@ async def stream(db,symbols):
                                 old=c.execute("SELECT payload FROM quotes_cache WHERE symbol=?",(s,)).fetchone()
                                 prev=(json.loads(old[0]).get("prevDailyBar") or {}).get("c") if old else None
                                 q=providers.normalize(p,t,prev,"Alpaca IEX","USD")
-                                c.execute("INSERT OR REPLACE INTO quote_history VALUES(?,?,?,?,?,?)",(s,t,p,"USD","Alpaca IEX",prev))
-                                c.execute("INSERT INTO quotes_cache VALUES(?,?,?) ON CONFLICT(symbol) DO UPDATE SET payload=excluded.payload,ts=excluded.ts WHERE excluded.ts>=quotes_cache.ts",(s,json.dumps(q),t))
+                                providers.store_quote(c,s,q)
                         state["last_trade"]=int(time.time())
         except asyncio.CancelledError:raise
         except Exception:logging.warning("Alpaca stream disconnected; retrying")
