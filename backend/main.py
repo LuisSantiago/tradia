@@ -114,7 +114,7 @@ def portfolio():
 async def quotes():
     return {"snapshots":providers.read(db),"feed":"multi"}
 
-@app.get("/", dependencies=[Depends(auth)])
+@app.get("/app", dependencies=[Depends(auth)])
 def home():
     from pathlib import Path
     from fastapi.responses import HTMLResponse
@@ -127,6 +127,7 @@ async def start_scanner():
         c.execute("PRAGMA journal_mode=WAL")
         from . import history_import
         history_import.setup(c)
+    app.state.scheduler=asyncio.create_task(scheduler.loop(db,job_actions()))
     app.state.radar=asyncio.create_task(radar.loop(db,NAMES))
     app.state.scanner = asyncio.create_task(alerts.loop(db, SYMBOLS))
     app.state.stream = asyncio.create_task(live.stream(db,SYMBOLS))
@@ -134,7 +135,7 @@ async def start_scanner():
 
 @app.on_event("shutdown")
 async def stop_scanner():
-    tasks=[app.state.scanner,app.state.stream,app.state.history,app.state.radar]
+    tasks=[app.state.scanner,app.state.stream,app.state.history,app.state.radar,app.state.scheduler]
     if getattr(app.state,"manual_history",None):tasks.append(app.state.manual_history)
     for task in tasks:task.cancel()
     await asyncio.gather(*tasks,return_exceptions=True)
@@ -475,3 +476,25 @@ async def start_historical_import(days:int=30):
     return {"status":"started"}
 @app.get("/api/historical-import",dependencies=[Depends(auth)])
 def historical_import_status():return history_import.state
+
+from . import scheduler
+@app.get("/")
+def showcase():
+    from pathlib import Path
+    from fastapi.responses import HTMLResponse
+    return HTMLResponse(Path(__file__).with_name("showcase.html").read_text(encoding="utf-8"))
+def job_actions():
+    from . import ai,history_import
+    return {"history30":lambda:history_import.run(db,SYMBOLS,30),"history90":lambda:history_import.run(db,SYMBOLS,90),"quotes":lambda:providers.refresh(db,SYMBOLS),"ai":lambda:ai.analyze(db,NAMES)}
+class JobSetting(BaseModel):
+    enabled:bool
+    hour:str=Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
+@app.get("/api/settings/jobs",dependencies=[Depends(auth)])
+def job_settings():return scheduler.settings(db)
+@app.put("/api/settings/jobs/{job}",dependencies=[Depends(auth)])
+def save_job(job:str,setting:JobSetting):
+    if job not in scheduler.JOBS:raise HTTPException(404,"Unknown job")
+    with closing(db()) as c,c:
+        scheduler.setup(c)
+        c.execute("UPDATE job_settings SET enabled=?,hour=? WHERE job=?",(int(setting.enabled),setting.hour,job))
+    return {"ok":True}
