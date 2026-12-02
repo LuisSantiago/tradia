@@ -2,7 +2,9 @@ import os, sqlite3, secrets, time, hmac
 from decimal import Decimal
 from datetime import date, datetime, time as day_time
 from zoneinfo import ZoneInfo
-from fastapi import FastAPI, Depends, HTTPException
+from fastapi import FastAPI, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse, RedirectResponse
+from . import accounts
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel, Field
 from typing import Literal
@@ -12,18 +14,24 @@ from contextlib import closing
 from . import alerts, providers
 
 app = FastAPI(title="Tradia", docs_url=None, redoc_url=None, openapi_url=None)
-security = HTTPBasic()
+security = HTTPBasic(auto_error=False)
 NAMES = {"MSFT":"Microsoft","META":"Meta Platforms","MA":"Mastercard","INTC":"Intel","IBM":"IBM","SAN":"Banco Santander (ADR)","AAPL":"Apple","AMD":"AMD","GOOGL":"Alphabet (A)","WDC":"Western Digital","V":"Visa","UBER":"Uber","TSM":"TSMC (ADR)","TSLA":"Tesla","TTWO":"Take-Two Interactive","STX":"Seagate Technology","SNDK":"SanDisk","PLTR":"Palantir Technologies","NVDA":"Nvidia","AMZN":"Amazon","AVGO":"Broadcom","ASML":"ASML (ADR)","ORCL":"Oracle","MU":"Micron Technology","JPM":"JPMorgan Chase","GS":"Goldman Sachs","BAC":"Bank of America","XOM":"ExxonMobil","CVX":"Chevron","KO":"Coca-Cola","PEP":"PepsiCo","WMT":"Walmart","COST":"Costco","NFLX":"Netflix","DIS":"Disney","QCOM":"Qualcomm","CSCO":"Cisco","AMAT":"Applied Materials","JNJ":"Johnson & Johnson","PG":"Procter & Gamble"}
 WATCH_ONLY = {"IBE.MC":"Iberdrola","ELE.MC":"Endesa","REP.MC":"Repsol","NESN.SW":"Nestlé","IBEX-PENDING":"IBEX 35 EUR (Acc)","SP500-PENDING":"S&P 500 USD (Acc)","ANTHROPIC-PENDING":"Anthropic"}
 NAMES.update({s:WATCH_ONLY.pop(s) for s in providers.EU})
 SYMBOLS = list(NAMES)
 LEGACY_SYMBOLS = "NVDA AMD AVGO INTC MU ARM TSM ASML AAPL MSFT GOOG AMZN META ORCL PLTR CRM SNOW DDOG AI PATH NOW CRWD TSLA UBER RIVN NIO NFLX DIS COIN HOOD SOFI JPM GS PYPL IONQ RGTI QBTS RKLB SMCI MARA".split()
 
-def auth(c: HTTPBasicCredentials = Depends(security)):
-    user = os.getenv("APP_USERNAME", "admin")
-    password = os.getenv("APP_PASSWORD", "")
-    if not password or not (hmac.compare_digest(c.username.encode(), user.encode()) and hmac.compare_digest(c.password.encode(), password.encode())):
-        raise HTTPException(401, "Unauthorized", headers={"WWW-Authenticate": "Basic"})
+def auth(request:Request,c:HTTPBasicCredentials=Depends(security)):
+    u=accounts.identity(db,request.cookies.get("tradia_session"))
+    if u:return u
+    if c and os.getenv("APP_PASSWORD") and hmac.compare_digest(c.username.encode(),os.getenv("APP_USERNAME","admin").encode()) and hmac.compare_digest(c.password.encode(),os.getenv("APP_PASSWORD").encode()):return {"id":1,"email":"local-admin","role":"admin"}
+    raise HTTPException(401,"Inicia sesión")
+def admin(u=Depends(auth)):
+    if u["role"]!="admin":raise HTTPException(403,"Solo administración")
+    return u
+def premium(u=Depends(auth)):
+    if u["role"] not in ("admin","premium"):raise HTTPException(403,"Plan Premium")
+    return u
 
 def db():
     os.makedirs("/data", exist_ok=True)
@@ -39,8 +47,8 @@ class Trade(BaseModel):
     amount_eur: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
     date: date
 
-def trade_rows(c):
-    return c.execute("SELECT * FROM trades ORDER BY created,id").fetchall()
+def trade_rows(c,uid):
+    return c.execute("SELECT * FROM trades WHERE user_id=? ORDER BY created,id",(uid,)).fetchall()
 
 def summarize_trades(rows):
     positions={}
@@ -76,12 +84,12 @@ def health():
     return {"ok": True}
 
 @app.get("/api/trades", dependencies=[Depends(auth)])
-def trades():
+def trades(u=Depends(auth)):
     with closing(db()) as c,c:
-        return [dict(r) for r in reversed(trade_rows(c))]
+        return [dict(r) for r in reversed(trade_rows(c,u["id"]))]
 
 @app.post("/api/trades", dependencies=[Depends(auth)])
-def trade(t: Trade):
+def trade(t: Trade,u=Depends(auth)):
     if t.symbol not in SYMBOLS and t.symbol not in LEGACY_SYMBOLS:
         raise HTTPException(400,"Empresa desconocida")
     tz=ZoneInfo("Europe/Madrid")
@@ -89,33 +97,34 @@ def trade(t: Trade):
     created=int(datetime.combine(t.date,day_time(23,59,59),tz).timestamp())
     with closing(db()) as c,c:
         c.execute("BEGIN IMMEDIATE")
-        cur=c.execute("INSERT INTO trades(symbol,side,cents,fee_cents,price_eur,quantity,created) VALUES(?,?,?,?,?,?,?)",(t.symbol,t.side,int(t.amount_eur*100),0,"cash-close","0",created))
-        try:summarize_trades(trade_rows(c))
+        cur=c.execute("INSERT INTO trades(symbol,side,cents,fee_cents,price_eur,quantity,created,user_id) VALUES(?,?,?,?,?,?,?,?)",(t.symbol,t.side,int(t.amount_eur*100),0,"cash-close","0",created,u["id"]))
+        try:summarize_trades(trade_rows(c,u["id"]))
         except ValueError as e:raise HTTPException(400,str(e))
         return {"id":cur.lastrowid}
 
 @app.delete("/api/trades/{trade_id}", dependencies=[Depends(auth)])
-def delete_trade(trade_id:int):
+def delete_trade(trade_id:int,u=Depends(auth)):
     with closing(db()) as c,c:
         c.execute("BEGIN IMMEDIATE")
-        cur=c.execute("DELETE FROM trades WHERE id=?",(trade_id,))
+        cur=c.execute("DELETE FROM trades WHERE id=? AND user_id=?",(trade_id,u["id"]))
         if not cur.rowcount:raise HTTPException(404,"Operación no encontrada")
-        try:summarize_trades(trade_rows(c))
+        try:summarize_trades(trade_rows(c,u["id"]))
         except ValueError:raise HTTPException(409,"No se puede eliminar: dejaría ventas sin compras compatibles. Elimina primero las ventas dependientes.")
         return {"ok":True}
 
 @app.get("/api/portfolio", dependencies=[Depends(auth)])
-def portfolio():
+def portfolio(u=Depends(auth)):
     with closing(db()) as c,c:
-        positions=summarize_trades(trade_rows(c))
+        positions=summarize_trades(trade_rows(c,u["id"]))
     return {s:{**{k:str(v) for k,v in p.items() if k not in ("open","quantity")},"quantity":"1" if p["open"] else "0","return_pct":str(p["realized"]*100/p["closed_cost"]) if p["closed_cost"] else None} for s,p in positions.items()}
 
 @app.get("/api/quotes", dependencies=[Depends(auth)])
 async def quotes():
     return {"snapshots":providers.read(db),"feed":"multi"}
 
-@app.get("/app", dependencies=[Depends(auth)])
-def home():
+@app.get("/app")
+def home(request:Request):
+    if not accounts.identity(db,request.cookies.get("tradia_session")):return RedirectResponse("/login",303)
     from pathlib import Path
     from fastapi.responses import HTMLResponse
     return HTMLResponse(Path(__file__).with_name("dashboard.html").read_text(encoding="utf-8"), headers={"Cache-Control":"no-store"})
@@ -127,6 +136,7 @@ async def start_scanner():
         c.execute("PRAGMA journal_mode=WAL")
         from . import history_import
         history_import.setup(c)
+        accounts.setup(c)
     app.state.scheduler=asyncio.create_task(scheduler.loop(db,job_actions()))
     app.state.radar=asyncio.create_task(radar.loop(db,NAMES))
     app.state.scanner = asyncio.create_task(alerts.loop(db, SYMBOLS))
@@ -140,7 +150,7 @@ async def stop_scanner():
     for task in tasks:task.cancel()
     await asyncio.gather(*tasks,return_exceptions=True)
 
-@app.get("/api/alerts", dependencies=[Depends(auth)])
+@app.get("/api/alerts", dependencies=[Depends(premium)])
 def list_alerts(after: int = 0):
     with closing(db()) as c, c:
         alerts.setup(c)
@@ -168,7 +178,7 @@ async def fx():
 def instruments():
     return {"active":NAMES,"watch_only":WATCH_ONLY,"legacy":LEGACY_SYMBOLS}
 
-@app.get("/api/reviews", dependencies=[Depends(auth)])
+@app.get("/api/reviews", dependencies=[Depends(premium)])
 def reviews():
     with closing(db()) as c,c:
         c.execute("CREATE TABLE IF NOT EXISTS reviews(symbol TEXT PRIMARY KEY, created INTEGER, message TEXT)")
@@ -195,7 +205,7 @@ def quote_history(symbol: str, days: int = 1):
           WHERE symbol=? AND ts>=? AND rowid IN (SELECT MAX(rowid) FROM quote_history WHERE symbol=? AND ts>=? GROUP BY ts/?)
           ORDER BY ts""",(symbol,int(time.time())-days*86400,symbol,int(time.time())-days*86400,interval))]
 
-@app.get("/api/analysis/{symbol}", dependencies=[Depends(auth)])
+@app.get("/api/analysis/{symbol}", dependencies=[Depends(premium)])
 def risk_analysis(symbol: str):
     if symbol not in SYMBOLS:raise HTTPException(404,"Unknown instrument")
     from .analysis import assess
@@ -203,21 +213,21 @@ def risk_analysis(symbol: str):
         providers.setup(c)
         return assess(c,symbol)
 
-@app.post("/api/ai/analyze", dependencies=[Depends(auth)])
+@app.post("/api/ai/analyze", dependencies=[Depends(admin)])
 async def ai_analyze():
     from . import ai
     try:return await ai.analyze(db,NAMES)
     except ValueError as e:raise HTTPException(400,str(e))
     except httpx.HTTPError:raise HTTPException(502,"Error del proveedor de IA; revisa clave, saldo y modelo")
 
-@app.get("/api/ai/reports", dependencies=[Depends(auth)])
+@app.get("/api/ai/reports", dependencies=[Depends(premium)])
 def ai_reports():
     from . import ai
     with closing(db()) as c,c:
         ai.setup(c)
         return [dict(r) for r in c.execute("SELECT id,created,model,report FROM ai_reports ORDER BY id DESC LIMIT 20")]
 
-@app.post("/api/history/import", dependencies=[Depends(auth)])
+@app.post("/api/history/import", dependencies=[Depends(admin)])
 async def import_history(days: int=7):
     from .backfill import import_history
     if days not in (7,30,90):raise HTTPException(400,"Periodo inválido")
@@ -225,7 +235,7 @@ async def import_history(days: int=7):
     except ValueError as e:raise HTTPException(400,str(e))
     except httpx.HTTPError:raise HTTPException(502,"No se pudo completar la importación")
 
-@app.get("/api/backtest/{symbol}", dependencies=[Depends(auth)])
+@app.get("/api/backtest/{symbol}", dependencies=[Depends(premium)])
 def backtest(symbol:str):
     from .backtest import evaluate
     if symbol not in SYMBOLS:raise HTTPException(404,"Unknown instrument")
@@ -291,7 +301,7 @@ async def company_news(symbol: str, force: bool=False):
     return {"items":items}
 
 market_lock=asyncio.Lock()
-@app.post("/api/market/refresh", dependencies=[Depends(auth)])
+@app.post("/api/market/refresh", dependencies=[Depends(admin)])
 async def refresh_market():
     from .backfill import import_history
     if market_lock.locked():return {"status":"busy"}
@@ -309,7 +319,7 @@ async def refresh_market():
             c.execute("INSERT OR REPLACE INTO refresh_log VALUES(?,?)",(int(time.time()),json.dumps(result)))
         return result
 
-@app.post("/api/scrape/{symbol}", dependencies=[Depends(auth)])
+@app.post("/api/scrape/{symbol}", dependencies=[Depends(admin)])
 async def scrape_symbol(symbol:str,test_all:bool=False):
     from . import web_quotes
     if symbol not in NAMES:raise HTTPException(404,"Activo desconocido")
@@ -318,7 +328,7 @@ async def scrape_symbol(symbol:str,test_all:bool=False):
     q=providers.read(db).get(symbol,{})
     return {"attempts":attempts,"quote":q,"fresh":0<=time.time()-providers.stamp(q)<=180}
 
-@app.get("/api/sources", dependencies=[Depends(auth)])
+@app.get("/api/sources", dependencies=[Depends(admin)])
 def source_status():
     from . import web_quotes
     with closing(db()) as c,c:
@@ -332,7 +342,7 @@ async def quote_socket(ws:WebSocket):
     from . import live
     expected=os.getenv("APP_USERNAME","admin")+":"+os.getenv("APP_PASSWORD","")
     supplied=ws.headers.get("authorization","")
-    if not os.getenv("APP_PASSWORD") or not hmac.compare_digest(supplied.encode(),b"Basic "+base64.b64encode(expected.encode())):
+    if not accounts.identity(db,ws.cookies.get("tradia_session")):
         await ws.close(code=1008);return
     await ws.accept()
     try:
@@ -346,12 +356,12 @@ async def quote_socket(ws:WebSocket):
             await asyncio.sleep(5)
     except (WebSocketDisconnect,RuntimeError):pass
 
-@app.get("/api/stream",dependencies=[Depends(auth)])
+@app.get("/api/stream",dependencies=[Depends(admin)])
 def stream_status():
     from . import live
     return live.state
 
-@app.put("/api/sources/{source}",dependencies=[Depends(auth)])
+@app.put("/api/sources/{source}",dependencies=[Depends(admin)])
 def set_source(source:str,enabled:bool):
     from . import web_quotes
     if source not in web_quotes.SOURCES:raise HTTPException(404,"Fuente desconocida")
@@ -400,18 +410,18 @@ async def tradingview_webhook(token:str,request:Request):
         updated=providers.store_quote(c,symbol,q) if not duplicate else False
         return {"ok":True,"symbol":symbol,"duplicate":duplicate,"updated_latest":updated}
 
-@app.get("/api/tradingview",dependencies=[Depends(auth)])
+@app.get("/api/tradingview",dependencies=[Depends(admin)])
 def tradingview_status():
     with closing(db()) as c,c:
         c.execute("CREATE TABLE IF NOT EXISTS tradingview_events(symbol TEXT,ts INTEGER,price REAL,currency TEXT,exchange TEXT,received INTEGER,PRIMARY KEY(symbol,ts,price,exchange))")
         return {"configured":len(os.getenv("TRADINGVIEW_WEBHOOK_TOKEN",""))>=32,"events":[dict(r) for r in c.execute("SELECT * FROM tradingview_events ORDER BY received DESC LIMIT 50")]}
 
 from . import radar
-@app.get("/api/radar",dependencies=[Depends(auth)])
+@app.get("/api/radar",dependencies=[Depends(premium)])
 def radar_view():return radar.radar(db,NAMES)
-@app.get("/api/outcomes",dependencies=[Depends(auth)])
+@app.get("/api/outcomes",dependencies=[Depends(premium)])
 def outcomes_view():return radar.outcomes(db)
-@app.get("/api/personal-alerts",dependencies=[Depends(auth)])
+@app.get("/api/personal-alerts",dependencies=[Depends(admin)])
 def personal_alerts():
     with closing(db()) as c,c:
         radar.setup(c)
@@ -420,13 +430,13 @@ class Rule(BaseModel):
     symbol:str
     kind:Literal["above","below","drop"]
     target:float=Field(gt=0,allow_inf_nan=False)
-@app.post("/api/personal-alerts",dependencies=[Depends(auth)])
+@app.post("/api/personal-alerts",dependencies=[Depends(admin)])
 def add_rule(r:Rule):
     if r.symbol not in NAMES or (r.kind=="drop" and r.target>100):raise HTTPException(400,"Umbral inválido")
     with closing(db()) as c,c:
         radar.setup(c);c.execute("INSERT INTO personal_rules(symbol,kind,target) VALUES(?,?,?)",(r.symbol,r.kind,r.target))
     return {"ok":True}
-@app.delete("/api/personal-alerts/{id}",dependencies=[Depends(auth)])
+@app.delete("/api/personal-alerts/{id}",dependencies=[Depends(admin)])
 def remove_rule(id:int):
     with closing(db()) as c,c:
         radar.setup(c);c.execute("DELETE FROM personal_rules WHERE id=?",(id,))
@@ -438,24 +448,24 @@ class CalendarEvent(BaseModel):
     title:str=Field(min_length=1,max_length=200)
     url:str=Field(pattern=r"^https://[^\s]+$",max_length=1000)
     status:Literal["Confirmado por usuario","Estimado"]
-@app.get("/api/calendar",dependencies=[Depends(auth)])
+@app.get("/api/calendar",dependencies=[Depends(premium)])
 def calendar():
     with closing(db()) as c,c:
         radar.setup(c);return [dict(r) for r in c.execute("SELECT * FROM calendar_events ORDER BY day")]
-@app.post("/api/calendar",dependencies=[Depends(auth)])
+@app.post("/api/calendar",dependencies=[Depends(admin)])
 def add_calendar(e:CalendarEvent):
     if e.symbol not in NAMES and e.symbol!="Mercado":raise HTTPException(400,"Activo desconocido")
     with closing(db()) as c,c:
         radar.setup(c);c.execute("INSERT INTO calendar_events(symbol,kind,day,title,url,status) VALUES(?,?,?,?,?,?)",(e.symbol,e.kind,e.day.isoformat(),e.title,e.url,e.status))
     return {"ok":True}
-@app.delete("/api/calendar/{id}",dependencies=[Depends(auth)])
+@app.delete("/api/calendar/{id}",dependencies=[Depends(admin)])
 def delete_calendar(id:int):
     with closing(db()) as c,c:
         radar.setup(c);c.execute("DELETE FROM calendar_events WHERE id=?",(id,))
     return {"ok":True}
 @app.get("/api/portfolio/stats",dependencies=[Depends(auth)])
-def portfolio_stats():
-    with closing(db()) as c,c:rows=trade_rows(c)
+def portfolio_stats(u=Depends(auth)):
+    with closing(db()) as c,c:rows=trade_rows(c,u["id"])
     prefix=[];points=[];total=Decimal(0);wins=0
     for row in rows:
         prefix.append(row)
@@ -466,7 +476,7 @@ def portfolio_stats():
     return {"closed":len(points),"wins":wins,"points":points}
 
 from . import history_import
-@app.post("/api/historical-import",dependencies=[Depends(auth)])
+@app.post("/api/historical-import",dependencies=[Depends(admin)])
 async def start_historical_import(days:int=30):
     if days not in (30,90):raise HTTPException(400,"Periodo inválido")
     task=getattr(app.state,"manual_history",None)
@@ -474,7 +484,7 @@ async def start_historical_import(days:int=30):
     history_import.state.update(running=True,days=days,total=len(SYMBOLS),processed=0,results=[],error=None)
     app.state.manual_history=asyncio.create_task(history_import.run(db,SYMBOLS,days))
     return {"status":"started"}
-@app.get("/api/historical-import",dependencies=[Depends(auth)])
+@app.get("/api/historical-import",dependencies=[Depends(admin)])
 def historical_import_status():return history_import.state
 
 from . import scheduler
@@ -489,12 +499,52 @@ def job_actions():
 class JobSetting(BaseModel):
     enabled:bool
     hour:str=Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
-@app.get("/api/settings/jobs",dependencies=[Depends(auth)])
+@app.get("/api/settings/jobs",dependencies=[Depends(admin)])
 def job_settings():return scheduler.settings(db)
-@app.put("/api/settings/jobs/{job}",dependencies=[Depends(auth)])
+@app.put("/api/settings/jobs/{job}",dependencies=[Depends(admin)])
 def save_job(job:str,setting:JobSetting):
     if job not in scheduler.JOBS:raise HTTPException(404,"Unknown job")
     with closing(db()) as c,c:
         scheduler.setup(c)
         c.execute("UPDATE job_settings SET enabled=?,hour=? WHERE job=?",(int(setting.enabled),setting.hour,job))
+    return {"ok":True}
+
+class Credentials(BaseModel):
+    email:str=Field(max_length=254)
+    password:str=Field(min_length=1,max_length=256)
+@app.get("/login")
+def login_page():
+    from pathlib import Path
+    from fastapi.responses import HTMLResponse
+    return HTMLResponse(Path(__file__).with_name("login.html").read_text(encoding="utf-8"),headers={"Cache-Control":"no-store"})
+@app.post("/auth/register")
+def register(v:Credentials):
+    email=v.email.strip().lower()
+    if not accounts.email_valid(email) or len(v.password)<12:raise HTTPException(400,"Correo válido y contraseña de al menos 12 caracteres")
+    try:
+        with closing(db()) as c,c:
+            uid=c.execute("INSERT INTO accounts(email,password,role) VALUES(?,?,'free')",(email,accounts.password_hash(v.password))).lastrowid
+    except sqlite3.IntegrityError:raise HTTPException(409,"No se pudo crear la cuenta")
+    response=JSONResponse({"ok":True});accounts.issue(db,uid,response);return response
+@app.post("/auth/login")
+def login(v:Credentials):
+    if os.getenv("APP_PASSWORD") and hmac.compare_digest(v.email.encode(),os.getenv("APP_USERNAME","admin").encode()) and hmac.compare_digest(v.password.encode(),os.getenv("APP_PASSWORD").encode()):uid=1
+    else:
+        with closing(db()) as c:row=c.execute("SELECT id,password FROM accounts WHERE email=?",(v.email.strip().lower(),)).fetchone()
+        if not row or not accounts.verify(v.password,row[1]):raise HTTPException(401,"Credenciales incorrectas")
+        uid=row[0]
+    response=JSONResponse({"ok":True});accounts.issue(db,uid,response);return response
+@app.post("/auth/logout")
+def logout(request:Request):
+    with closing(db()) as c,c:c.execute("DELETE FROM sessions WHERE token=?",(accounts.digest(request.cookies.get("tradia_session","")),))
+    response=JSONResponse({"ok":True});response.delete_cookie("tradia_session",path="/");return response
+@app.get("/api/me")
+def me(u=Depends(auth)):return u
+@app.get("/api/admin/users",dependencies=[Depends(admin)])
+def users():
+    with closing(db()) as c:return [dict(r) for r in c.execute("SELECT id,email,role FROM accounts ORDER BY id")]
+@app.put("/api/admin/users/{uid}",dependencies=[Depends(admin)])
+def role(uid:int,role:Literal["free","premium"]):
+    if uid==1:raise HTTPException(400,"Administrador protegido")
+    with closing(db()) as c,c:c.execute("UPDATE accounts SET role=? WHERE id=?",(role,uid))
     return {"ok":True}
