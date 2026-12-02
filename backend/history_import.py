@@ -117,13 +117,14 @@ async def run(db,symbols,days):
                     for label,fetch in (("Alpaca",lambda:alpaca(client,s,days)),("Yahoo Chart",lambda:chart(client,s,days)),("Yahoo",lambda:yahoo(s,days)),("Twelve Data",lambda:twelve(client,s,days)),("EODHD",lambda:eodhd(client,s,days)),("FMP",lambda:fmp(client,s,days)),("Alpha Vantage",lambda:alpha(client,s,days))):
                         try:
                             rows=await fetch()
-                            attempts.append({"source":label,"rows":len(rows)})
                             if rows:
-                                with closing(db()) as c,c:
-                                    setup(c)
-                                    c.executemany("INSERT OR REPLACE INTO daily_history(symbol,ts,price,currency,source) VALUES(?,?,?,?,?)",rows)
-                                count+=len(rows)
-                                with closing(db()) as c,c:best=saved(c,s,days)
+                                try:
+                                    count+=await asyncio.to_thread(persist,db,rows)
+                                except sqlite3.Error as e:
+                                    attempts.append({"source":label,"rows":len(rows),"stored":0,"error":"SQLite: "+str(e)})
+                                    continue
+                                best=await asyncio.to_thread(read_saved,db,s,days)
+                            attempts.append({"source":label,"rows":len(rows),"stored":len(rows)})
                             if ample(best,days):break
                         except Exception as e:
                             attempts.append({"source":label,"error":"HTTP "+str(e.response.status_code) if isinstance(e,httpx.HTTPStatusError) else str(e) if isinstance(e,sqlite3.Error) else type(e).__name__})
