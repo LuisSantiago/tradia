@@ -27,9 +27,9 @@ def auth(c: HTTPBasicCredentials = Depends(security)):
 
 def db():
     os.makedirs("/data", exist_ok=True)
-    conn = sqlite3.connect("/data/tradia.db", timeout=10)
+    conn = sqlite3.connect("/data/tradia.db", timeout=30)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=30000")
     conn.execute("CREATE TABLE IF NOT EXISTS trades (id INTEGER PRIMARY KEY, symbol TEXT NOT NULL, side TEXT NOT NULL, cents INTEGER NOT NULL, fee_cents INTEGER NOT NULL, price_eur TEXT NOT NULL, quantity TEXT NOT NULL, created INTEGER NOT NULL)")
     return conn
 
@@ -123,6 +123,10 @@ def home():
 @app.on_event("startup")
 async def start_scanner():
     from . import live,global_history,radar
+    with closing(db()) as c,c:
+        c.execute("PRAGMA journal_mode=WAL")
+        from . import history_import
+        history_import.setup(c)
     app.state.radar=asyncio.create_task(radar.loop(db,NAMES))
     app.state.scanner = asyncio.create_task(alerts.loop(db, SYMBOLS))
     app.state.stream = asyncio.create_task(live.stream(db,SYMBOLS))
