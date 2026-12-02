@@ -121,7 +121,7 @@ async def run(db,symbols,days):
                             if rows:
                                 with closing(db()) as c,c:
                                     setup(c)
-                                    c.executemany("INSERT OR REPLACE INTO daily_history VALUES(?,?,?,?,?,?)",rows)
+                                    c.executemany("INSERT OR REPLACE INTO daily_history(symbol,ts,price,currency,source) VALUES(?,?,?,?,?)",rows)
                                 count+=len(rows)
                                 with closing(db()) as c,c:best=saved(c,s,days)
                             if ample(best,days):break
