@@ -131,6 +131,7 @@ async def start_scanner():
 @app.on_event("shutdown")
 async def stop_scanner():
     tasks=[app.state.scanner,app.state.stream,app.state.history,app.state.radar]
+    if getattr(app.state,"manual_history",None):tasks.append(app.state.manual_history)
     for task in tasks:task.cancel()
     await asyncio.gather(*tasks,return_exceptions=True)
 
@@ -175,6 +176,14 @@ def quote_history(symbol: str, days: int = 1):
         raise HTTPException(400,"Invalid instrument or period")
     with closing(db()) as c,c:
         providers.setup(c)
+        if days>=30:
+            from . import history_import
+            history_import.setup(c)
+            daily=[dict(r) for r in c.execute("SELECT symbol,ts,price,currency,source FROM daily_history WHERE symbol=? AND ts>=? ORDER BY ts",(symbol,int(time.time())-(days+1)*86400))]
+            if daily:
+                groups={}
+                for r in daily:groups.setdefault((r["source"],r["currency"]),[]).append(r)
+                return max(groups.values(),key=lambda x:len(x))
         # Downsample to at most one observation per interval, keeping real timestamps.
         interval=max(60,days*86400//1200)
         return [dict(r) for r in c.execute("""SELECT symbol,ts,price,currency,source FROM quote_history
@@ -441,3 +450,15 @@ def portfolio_stats():
         delta=value-total;total=value;wins+=int(delta>0)
         points.append({"date":datetime.fromtimestamp(row["created"],ZoneInfo("Europe/Madrid")).date().isoformat(),"profit":float(delta),"total":float(total)})
     return {"closed":len(points),"wins":wins,"points":points}
+
+from . import history_import
+@app.post("/api/historical-import",dependencies=[Depends(auth)])
+async def start_historical_import(days:int=30):
+    if days not in (30,90):raise HTTPException(400,"Periodo inválido")
+    task=getattr(app.state,"manual_history",None)
+    if task and not task.done():return {"status":"running"}
+    history_import.state.update(running=True,days=days,total=len(SYMBOLS),processed=0,results=[],error=None)
+    app.state.manual_history=asyncio.create_task(history_import.run(db,SYMBOLS,days))
+    return {"status":"started"}
+@app.get("/api/historical-import",dependencies=[Depends(auth)])
+def historical_import_status():return history_import.state
