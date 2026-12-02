@@ -1,5 +1,5 @@
 """Manual historical imports. Daily closes are separate from live observations."""
-import asyncio,os,time,math,logging
+import asyncio,os,time,math,logging,sqlite3
 from datetime import datetime,timedelta
 from zoneinfo import ZoneInfo
 from contextlib import closing
@@ -91,6 +91,21 @@ def saved(c,s,days):
     return max((list(g.values()) for g in groups.values()),key=len,default=[])
 def ample(rows,days):
     return len(rows)>=int(days*.60) and max(r[1] for r in rows)-min(r[1] for r in rows)>=(days-7)*86400 if rows else False
+def persist(db,rows):
+    # Retry only transient SQLite lock errors, outside the event loop.
+    for attempt in range(6):
+        try:
+            with closing(db()) as c:
+                c.execute("PRAGMA busy_timeout=30000")
+                with c:
+                    setup(c)
+                    c.executemany("INSERT OR REPLACE INTO daily_history(symbol,ts,price,currency,source) VALUES(?,?,?,?,?)",rows)
+                return len(rows)
+        except sqlite3.OperationalError as e:
+            if not any(x in str(e).lower() for x in ("locked","busy")) or attempt==5:raise
+            time.sleep(min(2**attempt,10))
+def read_saved(db,s,days):
+    with closing(db()) as c:return saved(c,s,days)
 async def run(db,symbols,days):
     async with lock:
         state.update(running=True,days=days,total=len(symbols),processed=0,results=[],error=None)
@@ -98,7 +113,7 @@ async def run(db,symbols,days):
             async with httpx.AsyncClient(timeout=20) as client:
                 for s in symbols:
                     attempts=[];count=0
-                    with closing(db()) as c,c:best=saved(c,s,days)
+                    best=await asyncio.to_thread(read_saved,db,s,days)
                     for label,fetch in (("Alpaca",lambda:alpaca(client,s,days)),("Yahoo Chart",lambda:chart(client,s,days)),("Yahoo",lambda:yahoo(s,days)),("Twelve Data",lambda:twelve(client,s,days)),("EODHD",lambda:eodhd(client,s,days)),("FMP",lambda:fmp(client,s,days)),("Alpha Vantage",lambda:alpha(client,s,days))):
                         try:
                             rows=await fetch()
@@ -111,9 +126,9 @@ async def run(db,symbols,days):
                                 with closing(db()) as c,c:best=saved(c,s,days)
                             if ample(best,days):break
                         except Exception as e:
-                            attempts.append({"source":label,"error":"HTTP "+str(e.response.status_code) if isinstance(e,httpx.HTTPStatusError) else type(e).__name__})
+                            attempts.append({"source":label,"error":"HTTP "+str(e.response.status_code) if isinstance(e,httpx.HTTPStatusError) else str(e) if isinstance(e,sqlite3.Error) else type(e).__name__})
                             logging.warning("Daily import failed: %s %s",s,label)
                     state["results"].append({"symbol":s,"stored":count,"sessions":len(best),"source":best[0][4] if best else None,"attempts":attempts,"coverage":"ample" if ample(best,days) else "partial" if best else "missing"})
                     state["processed"]+=1
-        except Exception as e:state["error"]=type(e).__name__;logging.exception("Historical import")
+        except Exception as e:state["error"]=str(e) if isinstance(e,sqlite3.Error) else type(e).__name__;logging.exception("Historical import")
         finally:state["running"]=False
