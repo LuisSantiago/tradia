@@ -229,7 +229,7 @@ def backtest(symbol:str):
         return evaluate(c,symbol)
 
 @app.get("/api/sparklines", dependencies=[Depends(auth)])
-def sparklines(period: Literal["today","previous","7d","30d"]="today"):
+def sparklines(period: Literal["today","previous","7d","30d","90d"]="today"):
     from datetime import datetime
     from zoneinfo import ZoneInfo
     from collections import defaultdict
@@ -237,17 +237,24 @@ def sparklines(period: Literal["today","previous","7d","30d"]="today"):
     output={}
     with closing(db()) as c,c:
         providers.setup(c)
+        from . import history_import
+        history_import.setup(c)
         for s in SYMBOLS:
+            if period in ("7d","30d","90d"):
+                daily=history_import.saved(c,s,int(period[:-1]))
+                if len(daily)>=2:
+                    output[s]={"points":[[x[1],x[2]] for x in daily],"date":str(datetime.fromtimestamp(daily[-1][1],history_import.bounds(s,7)[0]).date()),"open":alerts.session(s),"currency":daily[-1][3],"source":daily[-1][4],"daily":True}
+                    continue
             zone=ZoneInfo("Europe/Zurich" if s.endswith(".SW") else "Europe/Madrid" if s.endswith(".MC") else "America/New_York")
             today=datetime.fromtimestamp(now,zone).date()
-            rows=c.execute("SELECT ts,price,currency,source FROM quote_history WHERE symbol=? AND ts>=? ORDER BY ts",(s,now-32*86400 if period=="30d" else now-9*86400)).fetchall()
+            rows=c.execute("SELECT ts,price,currency,source FROM quote_history WHERE symbol=? AND ts>=? ORDER BY ts",(s,now-92*86400 if period=="90d" else now-32*86400 if period=="30d" else now-9*86400)).fetchall()
             groups=defaultdict(list)
             for ts,p,cur,source in rows:
                 d=datetime.fromtimestamp(ts,zone);m=d.hour*60+d.minute
                 if d.weekday()<5 and (540<=m<1050 if s in providers.EU else 570<=m<960) and p>0:
                     groups[d.date()].append((ts,p,cur,source))
             dates=sorted(groups)
-            chosen=[today] if period=="today" else [d for d in dates if d<today][-1:] if period=="previous" else dates[-(7 if period=="7d" else 30):]
+            chosen=[today] if period=="today" else [d for d in dates if d<today][-1:] if period=="previous" else dates[-(7 if period=="7d" else 90 if period=="90d" else 30):]
             selected=[x for d in chosen for x in groups.get(d,[])]
             buckets={}
             if selected:
