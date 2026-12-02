@@ -548,3 +548,36 @@ def role(uid:int,role:Literal["free","premium"]):
     if uid==1:raise HTTPException(400,"Administrador protegido")
     with closing(db()) as c,c:c.execute("UPDATE accounts SET role=? WHERE id=?",(role,uid))
     return {"ok":True}
+
+@app.get("/auth/google")
+def google_start():
+    from urllib.parse import urlencode
+    import base64,hashlib
+    client=os.getenv("GOOGLE_CLIENT_ID")
+    redirect=os.getenv("GOOGLE_REDIRECT_URI")
+    if not client or not redirect or not os.getenv("GOOGLE_CLIENT_SECRET"):raise HTTPException(503,"Acceso Google no configurado")
+    state=secrets.token_urlsafe(32);verifier=secrets.token_urlsafe(48)
+    challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    response=RedirectResponse("https://accounts.google.com/o/oauth2/v2/auth?"+urlencode({"client_id":client,"redirect_uri":redirect,"response_type":"code","scope":"openid email","state":state,"code_challenge":challenge,"code_challenge_method":"S256"}))
+    response.set_cookie("tradia_oauth",state+"."+verifier,max_age=600,secure=True,httponly=True,samesite="lax")
+    return response
+@app.get("/auth/google/callback")
+async def google_callback(request:Request,code:str="",state:str=""):
+    cookie=request.cookies.get("tradia_oauth","").split(".")
+    if len(cookie)!=2 or not code or not hmac.compare_digest(cookie[0],state):raise HTTPException(400,"Sesión Google inválida")
+    async with httpx.AsyncClient(timeout=15) as client:
+        t=await client.post("https://oauth2.googleapis.com/token",data={"code":code,"client_id":os.getenv("GOOGLE_CLIENT_ID"),"client_secret":os.getenv("GOOGLE_CLIENT_SECRET"),"redirect_uri":os.getenv("GOOGLE_REDIRECT_URI"),"grant_type":"authorization_code","code_verifier":cookie[1]})
+        if t.status_code!=200:raise HTTPException(401,"Google no autorizó el acceso")
+        info=await client.get("https://openidconnect.googleapis.com/v1/userinfo",headers={"Authorization":"Bearer "+t.json()["access_token"]})
+        if info.status_code!=200:raise HTTPException(401,"Identidad Google no disponible")
+        a=info.json()
+    if not a.get("email_verified") or not a.get("sub") or not accounts.email_valid(a.get("email","")):raise HTTPException(401,"Correo Google no verificado")
+    with closing(db()) as c,c:
+        row=c.execute("SELECT id FROM accounts WHERE google_sub=?",(a["sub"],)).fetchone()
+        if row:uid=row[0]
+        else:
+            try:uid=c.execute("INSERT INTO accounts(email,role,google_sub) VALUES(?,'free',?)",(a["email"].lower(),a["sub"])).lastrowid
+            except sqlite3.IntegrityError:raise HTTPException(409,"Ya existe una cuenta con ese correo. Accede con contraseña.")
+    response=RedirectResponse("/app",303);accounts.issue(db,uid,response);response.delete_cookie("tradia_oauth");return response
+@app.get("/auth/options")
+def auth_options():return {"google":all(os.getenv(k) for k in ("GOOGLE_CLIENT_ID","GOOGLE_CLIENT_SECRET","GOOGLE_REDIRECT_URI"))}
