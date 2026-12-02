@@ -11,7 +11,10 @@ def setup(c):
     c.execute("CREATE TABLE IF NOT EXISTS personal_events(id INTEGER PRIMARY KEY,rule_id INTEGER,created INTEGER,message TEXT)")
     c.execute("CREATE TABLE IF NOT EXISTS calendar_events(id INTEGER PRIMARY KEY,symbol TEXT,kind TEXT,day TEXT,title TEXT,url TEXT,status TEXT)")
 def series(c,s):
-    return [tuple(x) for x in c.execute("SELECT ts,price,currency,source FROM daily_history WHERE symbol=? AND source='Yahoo Daily' AND price>0 ORDER BY ts",(s,))]
+    groups={}
+    for x in c.execute("SELECT ts,price,currency,source FROM daily_history WHERE symbol=? AND price>0 AND ts>=? ORDER BY ts",(s,int(time.time())-65*86400)):
+        groups.setdefault((x[2],x[3]),[]).append(tuple(x))
+    return max(groups.values(),key=len,default=[])
 def radar(db,names):
     now=time.time();quotes=providers.read(db);out=[]
     with closing(db()) as c,c:
@@ -43,7 +46,7 @@ def capture(c,report_id,report,assets,created):
         matches=[a for a in by.values() if label in (a["symbol"].casefold(),a["name"].casefold(),(a["name"]+" ("+a["symbol"]+")").casefold())]
         if len(matches)!=1 or not 1<=rank<=10:continue
         a=matches[0];rows=a.get("daily_prices",[])
-        if not rows or rows[-1][3]!="Yahoo Daily":continue
+        if not rows or not rows[-1][3].endswith(" Daily"):continue
         _,p,currency,source=rows[-1]
         c.execute("INSERT OR IGNORE INTO radar_picks VALUES(?,?,?,?,?,?,?)",(report_id,a["symbol"],rank,created,p,currency,source))
 def outcomes(db):
