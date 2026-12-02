@@ -23,6 +23,7 @@ services:
       MARKETSTACK_API_KEY: ${MARKETSTACK_API_KEY:-}
       ALPHA_VANTAGE_API_KEY: ${ALPHA_VANTAGE_API_KEY:-}
       TRADINGVIEW_WEBHOOK_TOKEN: ${TRADINGVIEW_WEBHOOK_TOKEN:-}
+      AI_DAILY: ${AI_DAILY:-false}
     expose:
       - "8000"
     volumes:
