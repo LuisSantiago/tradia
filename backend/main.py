@@ -233,7 +233,7 @@ def backtest(symbol:str):
         return evaluate(c,symbol)
 
 @app.get("/api/sparklines", dependencies=[Depends(auth)])
-def sparklines(period: Literal["today","previous","7d","30d","90d"]="today"):
+def sparklines(period: Literal["auto","today","previous","7d","30d","90d"]="auto"):
     from datetime import datetime
     from zoneinfo import ZoneInfo
     from collections import defaultdict
@@ -243,11 +243,13 @@ def sparklines(period: Literal["today","previous","7d","30d","90d"]="today"):
         providers.setup(c)
         from . import history_import
         history_import.setup(c)
+        requested=period
         for s in SYMBOLS:
+            period=("today" if alerts.session(s) else "7d") if requested=="auto" else requested
             if period in ("7d","30d","90d"):
                 daily=history_import.saved(c,s,int(period[:-1]))
                 if len(daily)>=2:
-                    output[s]={"points":[[x[1],x[2]] for x in daily],"date":str(datetime.fromtimestamp(daily[-1][1],history_import.bounds(s,7)[0]).date()),"open":alerts.session(s),"currency":daily[-1][3],"source":daily[-1][4],"daily":True}
+                    output[s]={"points":[[x[1],x[2]] for x in daily],"date":str(datetime.fromtimestamp(daily[-1][1],history_import.bounds(s,7)[0]).date()),"open":alerts.session(s),"currency":daily[-1][3],"source":daily[-1][4],"daily":True,"period":period}
                     continue
             zone=ZoneInfo("Europe/Zurich" if s.endswith(".SW") else "Europe/Madrid" if s.endswith(".MC") else "America/New_York")
             today=datetime.fromtimestamp(now,zone).date()
@@ -265,7 +267,7 @@ def sparklines(period: Literal["today","previous","7d","30d","90d"]="today"):
                 currency=selected[-1][2]
                 for ts,p,cur,source in selected:
                     if cur==currency:buckets[ts//(300 if period in ("today","previous") else 3600)]=(ts,p)
-            output[s]={"points":list(buckets.values()),"date":str(chosen[-1]) if chosen else None,"open":alerts.session(s),"currency":selected[-1][2] if selected else None}
+            output[s]={"points":list(buckets.values()),"date":str(chosen[-1]) if chosen else None,"open":alerts.session(s),"currency":selected[-1][2] if selected else None,"period":period}
     return output
 
 @app.get("/api/news/{symbol}", dependencies=[Depends(auth)])
