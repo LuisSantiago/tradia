@@ -42,7 +42,7 @@ async def analyze(db,symbols):
         research=os.getenv("AI_WEB_RESEARCH","false").lower()=="true" and bool(missing)
         if not data:raise ValueError("No hay datos disponibles")
         payload=json.dumps({"assets":data,"missing_60d":missing,"as_of":int(time.time())},ensure_ascii=False)
-        instructions="Analiza todas las empresas y todo el histórico diario disponible de los últimos 30 y 60 días naturales, compara rendimientos, tendencia, volatilidad y caídas desde máximos. No mezcles monedas ni fuentes, distingue cierres diarios de muestras intradía y no confundas rendimiento pasado con rentabilidad futura. En español sencillo, mójate: ordena las 10 empresas en las que invertirías hipotéticamente según atractivo y riesgo, si hay suficientes datos. Si no hay diez candidatas justificables, incluye menos y explica por qué. No inventes datos, no garantices ganancias, no ejecutes órdenes. Devuelve Markdown: ## Resumen, ## Top 10 inversiones con tabla Posición | Empresa | 30 días (%) | 60 días (%) | Riesgo | Decisión | Motivo sencillo. Una fila por empresa, motivo de máximo 25 palabras. Usa N/D si falta cobertura, indica fecha y fuente en ## Cobertura. Añade ## Cuándo esperar y riesgos. No HTML ni bloques de código."
+        instructions="Analiza todas las empresas y todo el histórico diario disponible de los últimos 30 y 60 días naturales, compara rendimientos, tendencia, volatilidad y caídas desde máximos. No mezcles monedas ni fuentes, distingue cierres diarios de muestras intradía y no confundas rendimiento pasado con rentabilidad futura. En español sencillo, mójate: ordena las 10 empresas en las que invertirías hipotéticamente según atractivo y riesgo, si hay suficientes datos. Si no hay diez candidatas justificables, incluye menos y explica por qué. No inventes datos, no garantices ganancias, no ejecutes órdenes. Devuelve Markdown: ## Resumen, ## Top 10 inversiones con tabla Posición | Empresa | 30 días (%) | 60 días (%) | Riesgo | Decisión | Motivo sencillo. Una fila por empresa, escribe Empresa como Nombre (TICKER) exacto del input, motivo de máximo 25 palabras. Usa N/D si falta cobertura, indica fecha y fuente en ## Cobertura. Añade ## Cuándo esperar y riesgos. No HTML ni bloques de código."
         if research:instructions+=" Comprueba el estado anterior de las acciones con histórico insuficiente mediante búsqueda web. Cita URL, fecha, mercado y moneda. Distingue información externa de precios almacenados. No inventes series ni señales intradía con datos incompletos."
         async with httpx.AsyncClient(timeout=120) as client:
             if provider=="deepseek" and research:
@@ -71,5 +71,7 @@ async def analyze(db,symbols):
         if not report:raise ValueError("El modelo no devolvió un informe")
         now=int(time.time())
         with closing(db()) as c,c:
-            setup(c);c.execute("INSERT INTO ai_reports(created,model,report,input_json) VALUES(?,?,?,?)",(now,model_label,report,payload))
+            from . import radar
+            setup(c);radar.setup(c);cur=c.execute("INSERT INTO ai_reports(created,model,report,input_json) VALUES(?,?,?,?)",(now,model_label,report,payload))
+            radar.capture(c,cur.lastrowid,report,data,now)
         return {"created":now,"report":report}
