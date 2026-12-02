@@ -122,14 +122,15 @@ def home():
 
 @app.on_event("startup")
 async def start_scanner():
-    from . import live,global_history
+    from . import live,global_history,radar
+    app.state.radar=asyncio.create_task(radar.loop(db,NAMES))
     app.state.scanner = asyncio.create_task(alerts.loop(db, SYMBOLS))
     app.state.stream = asyncio.create_task(live.stream(db,SYMBOLS))
     app.state.history = asyncio.create_task(global_history.loop(db,SYMBOLS))
 
 @app.on_event("shutdown")
 async def stop_scanner():
-    tasks=[app.state.scanner,app.state.stream,app.state.history]
+    tasks=[app.state.scanner,app.state.stream,app.state.history,app.state.radar]
     for task in tasks:task.cancel()
     await asyncio.gather(*tasks,return_exceptions=True)
 
@@ -381,3 +382,62 @@ def tradingview_status():
     with closing(db()) as c,c:
         c.execute("CREATE TABLE IF NOT EXISTS tradingview_events(symbol TEXT,ts INTEGER,price REAL,currency TEXT,exchange TEXT,received INTEGER,PRIMARY KEY(symbol,ts,price,exchange))")
         return {"configured":len(os.getenv("TRADINGVIEW_WEBHOOK_TOKEN",""))>=32,"events":[dict(r) for r in c.execute("SELECT * FROM tradingview_events ORDER BY received DESC LIMIT 50")]}
+
+from . import radar
+@app.get("/api/radar",dependencies=[Depends(auth)])
+def radar_view():return radar.radar(db,NAMES)
+@app.get("/api/outcomes",dependencies=[Depends(auth)])
+def outcomes_view():return radar.outcomes(db)
+@app.get("/api/personal-alerts",dependencies=[Depends(auth)])
+def personal_alerts():
+    with closing(db()) as c,c:
+        radar.setup(c)
+        return {"rules":[dict(r) for r in c.execute("SELECT * FROM personal_rules ORDER BY id DESC")],"events":[dict(r) for r in c.execute("SELECT * FROM personal_events ORDER BY id DESC LIMIT 100")]}
+class Rule(BaseModel):
+    symbol:str
+    kind:Literal["above","below","drop"]
+    target:float=Field(gt=0,allow_inf_nan=False)
+@app.post("/api/personal-alerts",dependencies=[Depends(auth)])
+def add_rule(r:Rule):
+    if r.symbol not in NAMES or (r.kind=="drop" and r.target>100):raise HTTPException(400,"Umbral inválido")
+    with closing(db()) as c,c:
+        radar.setup(c);c.execute("INSERT INTO personal_rules(symbol,kind,target) VALUES(?,?,?)",(r.symbol,r.kind,r.target))
+    return {"ok":True}
+@app.delete("/api/personal-alerts/{id}",dependencies=[Depends(auth)])
+def remove_rule(id:int):
+    with closing(db()) as c,c:
+        radar.setup(c);c.execute("DELETE FROM personal_rules WHERE id=?",(id,))
+    return {"ok":True}
+class CalendarEvent(BaseModel):
+    symbol:str
+    kind:Literal["Resultados","Dividendo","Liberación","Tipos de interés","Otro"]
+    day:date
+    title:str=Field(min_length=1,max_length=200)
+    url:str=Field(pattern=r"^https://[^\s]+$",max_length=1000)
+    status:Literal["Confirmado por usuario","Estimado"]
+@app.get("/api/calendar",dependencies=[Depends(auth)])
+def calendar():
+    with closing(db()) as c,c:
+        radar.setup(c);return [dict(r) for r in c.execute("SELECT * FROM calendar_events ORDER BY day")]
+@app.post("/api/calendar",dependencies=[Depends(auth)])
+def add_calendar(e:CalendarEvent):
+    if e.symbol not in NAMES and e.symbol!="Mercado":raise HTTPException(400,"Activo desconocido")
+    with closing(db()) as c,c:
+        radar.setup(c);c.execute("INSERT INTO calendar_events(symbol,kind,day,title,url,status) VALUES(?,?,?,?,?,?)",(e.symbol,e.kind,e.day.isoformat(),e.title,e.url,e.status))
+    return {"ok":True}
+@app.delete("/api/calendar/{id}",dependencies=[Depends(auth)])
+def delete_calendar(id:int):
+    with closing(db()) as c,c:
+        radar.setup(c);c.execute("DELETE FROM calendar_events WHERE id=?",(id,))
+    return {"ok":True}
+@app.get("/api/portfolio/stats",dependencies=[Depends(auth)])
+def portfolio_stats():
+    with closing(db()) as c,c:rows=trade_rows(c)
+    prefix=[];points=[];total=Decimal(0);wins=0
+    for row in rows:
+        prefix.append(row)
+        if row["side"]!="sell":continue
+        value=sum((p["realized"] for p in summarize_trades(prefix).values()),Decimal(0))
+        delta=value-total;total=value;wins+=int(delta>0)
+        points.append({"date":datetime.fromtimestamp(row["created"],ZoneInfo("Europe/Madrid")).date().isoformat(),"profit":float(delta),"total":float(total)})
+    return {"closed":len(points),"wins":wins,"points":points}
