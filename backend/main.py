@@ -424,6 +424,11 @@ def tradingview_status():
         return {"configured":len(os.getenv("TRADINGVIEW_WEBHOOK_TOKEN",""))>=32,"events":[dict(r) for r in c.execute("SELECT * FROM tradingview_events ORDER BY received DESC LIMIT 50")]}
 
 from . import radar
+@app.get("/api/home")
+def simple_home_view(u=Depends(auth)):
+    from . import simple_home
+    return simple_home.home(db, {s:NAMES[s] for s in active_symbols()}, u["role"] in ("admin","premium"))
+
 @app.get("/api/radar",dependencies=[Depends(premium)])
 def radar_view():return radar.radar(db,NAMES)
 @app.get("/api/outcomes",dependencies=[Depends(premium)])
