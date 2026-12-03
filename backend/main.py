@@ -602,3 +602,12 @@ def database_test():
 def marketstack_usage():
     from .marketstack_budget import status
     return status(db)
+
+@app.get("/api/settings/logs",dependencies=[Depends(admin)])
+def event_history():
+    from . import event_logs,web_quotes
+    with closing(db()) as c,c:
+        event_logs.setup(c);web_quotes.setup(c)
+        items=[dict(r) for r in c.execute("SELECT ts,kind,provider,status,error,detail,elapsed_ms FROM event_logs ORDER BY ts DESC LIMIT 500")]
+        items.extend(dict(r) for r in c.execute("SELECT ts,'Cotización' AS kind,source AS provider,CASE WHEN status='ok' THEN 'ok' WHEN status='historical only or invalid' THEN 'sin datos' WHEN status LIKE '%aplazada%' THEN 'aplazada' ELSE 'error' END AS status,CASE WHEN status='ok' THEN NULL ELSE status END AS error,symbol AS detail,elapsed_ms FROM source_attempts ORDER BY ts DESC LIMIT 500"))
+        return sorted(items,key=lambda x:x["ts"],reverse=True)[:500]
