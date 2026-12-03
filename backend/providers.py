@@ -113,7 +113,7 @@ async def refresh(db,symbols,force=False):
                 except httpx.HTTPStatusError as e:
                     status="HTTP "+str(e.response.status_code)
                     if e.response.status_code in (401,403,429):web_quotes.cooldowns[provider]=now+900
-                except Exception as e:status=request_status.get(provider,"")+" / "+type(e).__name__
+                except Exception as e:status=str(e) if isinstance(e,ValueError) and str(e).startswith("Marketstack:") else request_status.get(provider,"")+" / "+type(e).__name__
                 if accept(s,candidate):
                     log(s,provider,"ok",start,candidate)
                     if stamp(candidate)>=stamp(fresh.get(s,{})):fresh[s]=candidate
