@@ -84,10 +84,12 @@ async def fmp(client,s,days):
     response.raise_for_status();a=response.json()
     if not isinstance(a,list):raise ValueError("FMP history unavailable")
     return [r for b in a if b.get("symbol")==s and (r:=valid(s,datetime.fromisoformat(b["date"]).date(),b["close"],"USD","FMP Daily",days))]
-async def marketstack(client,s,days):
+async def marketstack(client,s,days,db=None):
     key=os.getenv("MARKETSTACK_API_KEY")
     if not key or s in providers.EU:return []
     _,start,end=bounds(s,days)
+    from . import marketstack_budget
+    if db is None or not marketstack_budget.reserve(db,1):return []
     response=await client.get("https://api.marketstack.com/v2/eod",params={"access_key":key,"symbols":s,"date_from":start.isoformat(),"date_to":(end-timedelta(days=1)).isoformat(),"limit":1000})
     response.raise_for_status()
     return [r for b in response.json()["data"] if b.get("symbol")==s and b.get("exchange") in ("XNAS","XNYS","ARCX","XASE") and (r:=valid(s,datetime.fromisoformat(b["date"]).date(),b["close"],"USD","Marketstack Daily",days))]
@@ -130,7 +132,7 @@ async def run(db,symbols,days):
                 for s in symbols:
                     attempts=[];count=0
                     best=await asyncio.to_thread(read_saved,db,s,days)
-                    for label,fetch in (("Marketstack",lambda:marketstack(client,s,days)),("Alpaca",lambda:alpaca(client,s,days)),("Twelve Data",lambda:twelve(client,s,days)),("EODHD",lambda:eodhd(client,s,days)),("FMP",lambda:fmp(client,s,days)),("Alpha Vantage",lambda:alpha(client,s,days)),("Yahoo Chart",lambda:chart(client,s,days)),("Yahoo",lambda:yahoo(s,days))):
+                    for label,fetch in (("Marketstack",lambda:marketstack(client,s,days,db)),("Alpaca",lambda:alpaca(client,s,days)),("Twelve Data",lambda:twelve(client,s,days)),("EODHD",lambda:eodhd(client,s,days)),("FMP",lambda:fmp(client,s,days)),("Alpha Vantage",lambda:alpha(client,s,days)),("Yahoo Chart",lambda:chart(client,s,days)),("Yahoo",lambda:yahoo(s,days))):
                         missing=gaps(s,days,best)
                         if not missing:break
                         token=window.set((min(missing),max(missing)+timedelta(days=1)))
