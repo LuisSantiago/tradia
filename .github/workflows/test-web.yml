@@ -22,5 +22,27 @@ jobs:
           for path in / /api/home /api/quotes /api/instruments /api/reviews /api/history/MSFT /api/analysis/MSFT /api/backtest/MSFT /api/ai/reports; do
             curl -fsS -u admin:test-only "http://localhost:8000$path" >/dev/null || exit 1
           done
+      - name: Test portfolio writes on SQLite and PostgreSQL
+        run: |
+          set -eu
+          docker network create tradia-test-net
+          docker run -d --name tradia-postgres --network tradia-test-net -e POSTGRES_PASSWORD=test-only postgres:16
+          for i in $(seq 1 30); do docker exec tradia-postgres pg_isready -U postgres && break; sleep 1; done
+          docker exec tradia-postgres pg_isready -U postgres
+          docker run -d --name tradia-pg-test --network tradia-test-net -p 127.0.0.1:8001:8000 -e APP_PASSWORD=test-only -e DATABASE_URL=postgresql://postgres:test-only@tradia-postgres:5432/postgres tradia-test
+          for i in $(seq 1 30); do curl -fsS http://localhost:8001/health && break; sleep 1; done
+          for port in 8000 8001; do
+            base="http://localhost:$port/api"
+            today=$(TZ=Europe/Madrid date +%F)
+            buy=$(curl -fsS -u admin:test-only -H 'Content-Type: application/json' -d "{\"symbol\":\"MSFT\",\"side\":\"buy\",\"amount_eur\":1000,\"date\":\"$today\"}" "$base/trades" | python -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+            sell=$(curl -fsS -u admin:test-only -H 'Content-Type: application/json' -d "{\"symbol\":\"MSFT\",\"side\":\"sell\",\"amount_eur\":1100,\"date\":\"$today\"}" "$base/trades" | python -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+            curl -fsS -u admin:test-only "$base/portfolio" | python -c 'import json,sys; from decimal import Decimal; assert Decimal(json.load(sys.stdin)["MSFT"]["realized"]) == 100'
+            test "$(curl -s -u admin:test-only -X DELETE -o /dev/null -w '%{http_code}' "$base/trades/$buy")" = 409
+            curl -fsS -u admin:test-only -X DELETE "$base/trades/$sell"
+            curl -fsS -u admin:test-only -X DELETE "$base/trades/$buy"
+            curl -fsS -u admin:test-only "$base/trades" | python -c 'import json,sys; assert json.load(sys.stdin) == []'
+          done
       - if: always()
-        run: docker logs tradia-test || true
+        run: |
+          docker logs tradia-test || true
+          docker logs tradia-pg-test || true
