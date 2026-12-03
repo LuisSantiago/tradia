@@ -311,19 +311,20 @@ async def company_news(symbol: str, force: bool=False):
 market_lock=asyncio.Lock()
 @app.post("/api/market/refresh", dependencies=[Depends(admin)])
 async def refresh_market():
-    from .backfill import import_history
+    from . import event_logs
     if market_lock.locked():return {"status":"busy"}
     async with market_lock:
-        with closing(db()) as c,c:
-            c.execute("CREATE TABLE IF NOT EXISTS refresh_log(ts INTEGER PRIMARY KEY, result TEXT)")
-            last=c.execute("SELECT MAX(ts) FROM refresh_log").fetchone()[0]
-        if last and time.time()-last<60:return {"status":"cached"}
-        q=await providers.refresh(db,SYMBOLS,force=False)
-        result={"status":"updated","fresh":sum(0<=time.time()-providers.stamp(x)<=180 for x in q.values()),"total":len(SYMBOLS)}
-        with closing(db()) as c,c:
-            import json
-            c.execute("INSERT OR REPLACE INTO refresh_log VALUES(?,?)",(int(time.time()),json.dumps(result)))
-        return result
+        if os.getenv("MARKETSTACK_API_KEY"):
+            return await providers.refresh_marketstack_manual(db,SYMBOLS)
+        start=time.monotonic()
+        try:
+            q=await providers.refresh(db,SYMBOLS,force=True)
+            result={"status":"updated","fresh":sum(0<=time.time()-providers.stamp(x)<=180 for x in q.values()),"total":len(SYMBOLS)}
+            event_logs.record(db,"Carga de datos","Automático","ok",detail=f"{result['fresh']} cotizaciones recientes",elapsed_ms=int((time.monotonic()-start)*1000))
+            return result
+        except Exception as e:
+            event_logs.record(db,"Carga de datos","Automático","error",type(e).__name__,elapsed_ms=int((time.monotonic()-start)*1000))
+            raise
 
 @app.post("/api/scrape/{symbol}", dependencies=[Depends(admin)])
 async def scrape_symbol(symbol:str,test_all:bool=False):
