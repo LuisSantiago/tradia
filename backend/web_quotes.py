@@ -85,7 +85,7 @@ async def google(client,s):
     expected="CHF" if s.endswith(".SW") else "EUR" if s.endswith(".MC") else "USD"
     if a["data-currency-code"]!=expected:raise ValueError("currency mismatch")
     return float(a["data-last-price"]),int(a["data-last-normal-market-timestamp"]),None
-async def extra_api(client,s,currency,source):
+async def extra_api(client,s,currency,source,db=None):
     from . import providers
     key=os.getenv({"alpha_vantage":"ALPHA_VANTAGE_API_KEY","fmp":"FMP_API_KEY","marketstack":"MARKETSTACK_API_KEY"}[source])
     if not key or s in providers.EU:raise ValueError("not configured or unsupported market")
@@ -97,6 +97,8 @@ async def extra_api(client,s,currency,source):
         r.raise_for_status();a=r.json()[0]
         if a["symbol"]!=s:raise ValueError("symbol mismatch")
         return float(a["price"]),int(a["timestamp"]),a.get("previousClose")
+    from . import marketstack_budget
+    if db is None or not marketstack_budget.claim_quote(db,s):raise ValueError("Marketstack interval or quota")
     r=await client.get("https://api.marketstack.com/v2/intraday/latest",params={"symbols":s,"access_key":key})
     r.raise_for_status();a=r.json()["data"][0]
     if a["symbol"]!=s:raise ValueError("symbol mismatch")
@@ -109,7 +111,7 @@ async def recover(db,s,currency,test_all=False,api_only=False,scrape_only=False)
     async with lock:
         results=[]
         async with httpx.AsyncClient(timeout=8,follow_redirects=False,headers={"User-Agent":"Tradia personal dashboard"}) as client:
-            for source,fn in [(k,lambda k=k:extra_api(client,s,currency,k)) for k in ("fmp","marketstack")]+[("nasdaq",lambda:nasdaq(client,s)),("google",lambda:google(client,s)),("yfinance",lambda:yahoo_library(s,currency)),("yahoo",lambda:public_sources.scrape(client,s,currency)),("bing",lambda:bing(client,s,currency)),("stooq",lambda:stooq(client,s,currency))]:
+            for source,fn in [(k,lambda k=k:extra_api(client,s,currency,k,db)) for k in ("fmp","marketstack")]+[("nasdaq",lambda:nasdaq(client,s)),("google",lambda:google(client,s)),("yfinance",lambda:yahoo_library(s,currency)),("yahoo",lambda:public_sources.scrape(client,s,currency)),("bing",lambda:bing(client,s,currency)),("stooq",lambda:stooq(client,s,currency))]:
                 is_api=source in ("fmp","marketstack","alpha_vantage")
                 if (api_only and not is_api) or (scrape_only and is_api):continue
                 if source not in enabled(db) or (source in ("alpha_vantage","fmp","marketstack") and not os.getenv({"alpha_vantage":"ALPHA_VANTAGE_API_KEY","fmp":"FMP_API_KEY","marketstack":"MARKETSTACK_API_KEY"}[source])) or (source=="nasdaq" and "." in s):continue
