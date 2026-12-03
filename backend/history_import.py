@@ -114,7 +114,7 @@ async def run(db,symbols,days):
                 for s in symbols:
                     attempts=[];count=0
                     best=await asyncio.to_thread(read_saved,db,s,days)
-                    for label,fetch in (("Alpaca",lambda:alpaca(client,s,days)),("Yahoo Chart",lambda:chart(client,s,days)),("Yahoo",lambda:yahoo(s,days)),("Twelve Data",lambda:twelve(client,s,days)),("EODHD",lambda:eodhd(client,s,days)),("FMP",lambda:fmp(client,s,days)),("Alpha Vantage",lambda:alpha(client,s,days))):
+                    for label,fetch in (("Alpaca",lambda:alpaca(client,s,days)),("Twelve Data",lambda:twelve(client,s,days)),("EODHD",lambda:eodhd(client,s,days)),("FMP",lambda:fmp(client,s,days)),("Alpha Vantage",lambda:alpha(client,s,days)),("Yahoo Chart",lambda:chart(client,s,days)),("Yahoo",lambda:yahoo(s,days))):
                         try:
                             rows=await fetch()
                             if rows:
