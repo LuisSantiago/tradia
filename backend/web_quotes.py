@@ -99,12 +99,24 @@ async def extra_api(client,s,currency,source,db=None):
         return float(a["price"]),int(a["timestamp"]),a.get("previousClose")
     from . import marketstack_budget
     if db is None or not marketstack_budget.claim_quote(db,s):raise ValueError("Marketstack interval or quota")
-    r=await client.get("https://api.marketstack.com/v2/intraday/latest",params={"symbols":s,"access_key":key})
-    r.raise_for_status();a=r.json()["data"][0]
-    if a["symbol"]!=s:raise ValueError("symbol mismatch")
-    t=datetime.fromisoformat(a["date"].replace("Z","+00:00"))
-    if t.tzinfo is None:raise ValueError("missing timezone")
-    return float(a["last"]),int(t.timestamp()),None
+    r=await client.get("https://api.marketstack.com/v2/intraday/latest",params={"symbols":s,"access_key":key,"interval":"15min"})
+    r.raise_for_status()
+    payload=r.json()
+    if not isinstance(payload,dict):raise ValueError("Marketstack: invalid response")
+    if payload.get("error"):raise ValueError("Marketstack: API error")
+    rows=payload.get("data")
+    if not isinstance(rows,list) or not rows:raise ValueError("Marketstack: no intraday data")
+    for a in rows:
+        if not isinstance(a,dict) or a.get("symbol")!=s:continue
+        date=a.get("date")
+        if not isinstance(date,str):continue
+        t=datetime.fromisoformat(date.replace("Z","+00:00"))
+        if t.tzinfo is None:continue
+        for field in ("last","close"):
+            try:p=float(a.get(field))
+            except (TypeError,ValueError):continue
+            if math.isfinite(p) and p>0:return p,int(t.timestamp()),None
+    raise ValueError("Marketstack: no valid last/close price or timestamp")
 
 async def recover(db,s,currency,test_all=False,api_only=False,scrape_only=False):
     from . import providers
@@ -125,7 +137,7 @@ async def recover(db,s,currency,test_all=False,api_only=False,scrape_only=False)
                 except httpx.HTTPStatusError as e:
                     status="HTTP "+str(e.response.status_code)
                     if e.response.status_code in (401,403,429):cooldowns[source]=now+1800
-                except Exception as e:status="unavailable: "+type(e).__name__
+                except Exception as e:status="unavailable: "+(str(e) if isinstance(e,ValueError) and str(e).startswith("Marketstack:") else type(e).__name__)
                 failures[source]=0 if q else failures.get(source,0)+1
                 if failures[source]>=3:cooldowns[source]=now+900;failures[source]=0
                 with closing(db()) as c,c:
