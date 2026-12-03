@@ -310,10 +310,8 @@ async def refresh_market():
             c.execute("CREATE TABLE IF NOT EXISTS refresh_log(ts INTEGER PRIMARY KEY, result TEXT)")
             last=c.execute("SELECT MAX(ts) FROM refresh_log").fetchone()[0]
         if last and time.time()-last<60:return {"status":"cached"}
-        q=await providers.refresh(db,SYMBOLS,force=True)
+        q=await providers.refresh(db,SYMBOLS,force=False)
         result={"status":"updated","fresh":sum(0<=time.time()-providers.stamp(x)<=180 for x in q.values()),"total":len(SYMBOLS)}
-        try:result["history"]=await import_history(db,SYMBOLS,7)
-        except (ValueError,httpx.HTTPError):result["history"]="unavailable"
         with closing(db()) as c,c:
             import json
             c.execute("INSERT OR REPLACE INTO refresh_log VALUES(?,?)",(int(time.time()),json.dumps(result)))
@@ -581,3 +579,13 @@ async def google_callback(request:Request,code:str="",state:str=""):
     response=RedirectResponse("/app",303);accounts.issue(db,uid,response);response.delete_cookie("tradia_oauth");return response
 @app.get("/auth/options")
 def auth_options():return {"google":all(os.getenv(k) for k in ("GOOGLE_CLIENT_ID","GOOGLE_CLIENT_SECRET","GOOGLE_REDIRECT_URI"))}
+
+@app.get("/api/database/test",dependencies=[Depends(admin)])
+def database_test():
+    start=time.monotonic()
+    try:
+        with closing(db()) as c:
+            c.execute("SELECT 1").fetchone()
+        return {"ok":True,"engine":"SQLite","elapsed_ms":round((time.monotonic()-start)*1000,1)}
+    except Exception:
+        raise HTTPException(503,"No se pudo conectar a la base de datos")
