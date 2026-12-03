@@ -73,6 +73,7 @@ async def refresh(db,symbols,force=False):
         return accept(s,q) and (now-stamp(q)<=180 or (not session(s) and stamp(q)>=stamp(cached.get(s,{})) and now-stamp(q)<=4*86400))
     async with httpx.AsyncClient(timeout=10) as client:
         key=os.getenv("ALPACA_API_KEY");secret=os.getenv("ALPACA_SECRET_KEY")
+        symbols=[s for s in symbols if force or not cached.get(s) or (session(s) and now-stamp(cached.get(s,{}))>180) or (not session(s) and now-stamp(cached.get(s,{}))>4*86400)]
         us=[s for s in symbols if s not in EU]
         if key and secret and us:
             start=time.monotonic()
