@@ -30,9 +30,15 @@ services:
       ALPHA_VANTAGE_API_KEY: ${ALPHA_VANTAGE_API_KEY:-}
       TRADINGVIEW_WEBHOOK_TOKEN: ${TRADINGVIEW_WEBHOOK_TOKEN:-}
       AI_DAILY: ${AI_DAILY:-false}
+    networks:
+      - dokploy-network
     expose:
       - "8000"
     volumes:
       - tradia_data:/data
 volumes:
   tradia_data:
+
+networks:
+  dokploy-network:
+    external: true
