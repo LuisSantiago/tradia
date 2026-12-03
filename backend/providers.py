@@ -88,10 +88,11 @@ async def refresh(db,symbols,force=False):
         for s in [s for s in missing if force or cooldown.get("symbol:"+s,0)<=now][:len(missing) if force else 4]:
             cooldown["symbol:"+s]=now+300
             ticker,exchange,currency=EU.get(s,(s,None,"USD"))
-            for provider,keyname in (("twelve","TWELVE_DATA_API_KEY"),("finnhub","FINNHUB_API_KEY"),("eodhd","EODHD_API_KEY"),("fmp","FMP_API_KEY")):
+            for provider,keyname in (("marketstack","MARKETSTACK_API_KEY"),("twelve","TWELVE_DATA_API_KEY"),("finnhub","FINNHUB_API_KEY"),("eodhd","EODHD_API_KEY"),("fmp","FMP_API_KEY")):
                 if sufficient(s):break
                 key=os.getenv(keyname)
                 if not key or (s in EU and provider in ("finnhub","fmp","marketstack")):continue
+                if provider=="marketstack" and not session(s):continue
                 start=time.monotonic();candidate=None;status="no valid quote"
                 try:
                     if provider=="twelve":
@@ -107,7 +108,7 @@ async def refresh(db,symbols,force=False):
                     elif provider=="eodhd":candidate=await eod_quote(client,s)
                     else:
                         if web_quotes.cooldowns.get(provider,0)>now:raise ValueError("cooldown")
-                        p,t,prev=await web_quotes.extra_api(client,s,currency,provider)
+                        p,t,prev=await web_quotes.extra_api(client,s,currency,provider,db)
                         candidate=normalize(p,t,prev,provider,currency)
                 except httpx.HTTPStatusError as e:
                     status="HTTP "+str(e.response.status_code)
