@@ -310,7 +310,7 @@ async def refresh_market():
             c.execute("CREATE TABLE IF NOT EXISTS refresh_log(ts INTEGER PRIMARY KEY, result TEXT)")
             last=c.execute("SELECT MAX(ts) FROM refresh_log").fetchone()[0]
         if last and time.time()-last<60:return {"status":"cached"}
-        q=await providers.refresh(db,SYMBOLS)
+        q=await providers.refresh(db,SYMBOLS,force=True)
         result={"status":"updated","fresh":sum(0<=time.time()-providers.stamp(x)<=180 for x in q.values()),"total":len(SYMBOLS)}
         try:result["history"]=await import_history(db,SYMBOLS,7)
         except (ValueError,httpx.HTTPError):result["history"]="unavailable"
