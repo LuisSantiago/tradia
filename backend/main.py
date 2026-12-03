@@ -35,10 +35,15 @@ def premium(u=Depends(auth)):
 
 def db():
     os.makedirs("/data", exist_ok=True)
-    conn = sqlite3.connect("/data/tradia.db", timeout=30)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout=30000")
+    if os.getenv("DATABASE_URL"):
+        from .database import connect
+        conn=connect()
+    else:
+        conn = sqlite3.connect("/data/tradia.db", timeout=30)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=30000")
     conn.execute("CREATE TABLE IF NOT EXISTS trades (id INTEGER PRIMARY KEY, symbol TEXT NOT NULL, side TEXT NOT NULL, cents INTEGER NOT NULL, fee_cents INTEGER NOT NULL, price_eur TEXT NOT NULL, quantity TEXT NOT NULL, created INTEGER NOT NULL)")
+    conn.commit()
     return conn
 
 class Trade(BaseModel):
@@ -132,6 +137,9 @@ def home(request:Request):
 @app.on_event("startup")
 async def start_scanner():
     from . import live,global_history,radar
+    if os.getenv("DATABASE_URL"):
+        from .database import migrate
+        await asyncio.to_thread(migrate)
     with closing(db()) as c,c:
         c.execute("PRAGMA journal_mode=WAL")
         from . import history_import
@@ -586,6 +594,6 @@ def database_test():
     try:
         with closing(db()) as c:
             c.execute("SELECT 1").fetchone()
-        return {"ok":True,"engine":"SQLite","elapsed_ms":round((time.monotonic()-start)*1000,1)}
+        return {"ok":True,"engine":"PostgreSQL" if os.getenv("DATABASE_URL") else "SQLite","elapsed_ms":round((time.monotonic()-start)*1000,1)}
     except Exception:
         raise HTTPException(503,"No se pudo conectar a la base de datos")
