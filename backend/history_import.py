@@ -124,6 +124,7 @@ def persist(db,rows):
             time.sleep(min(2**attempt,10))
 def read_saved(db,s,days):
     with closing(db()) as c:return saved(c,s,days)
+from .event_logs import record
 async def run(db,symbols,days):
     async with lock:
         state.update(running=True,days=days,total=len(symbols),processed=0,results=[],error=None)
@@ -154,7 +155,11 @@ async def run(db,symbols,days):
                             logging.warning("Daily import failed: %s %s",s,label)
                         finally:
                             if token is not None:window.reset(token)
+                    for attempt in attempts:
+                        record(db,"Carga histórica",attempt["source"],"error" if attempt.get("error") else "ok" if attempt.get("rows") else "sin datos",attempt.get("error") and ("Error de persistencia" if attempt["error"].startswith("SQLite:") else attempt["error"][:120]),f"{s} · {days} días · {attempt.get('stored',0)} guardados")
                     state["results"].append({"symbol":s,"stored":count,"sessions":len(best),"source":best[0][4] if best else None,"attempts":attempts,"coverage":"ample" if ample(best,days) else "partial" if best else "missing"})
                     state["processed"]+=1
         except Exception as e:state["error"]=str(e) if isinstance(e,sqlite3.Error) else type(e).__name__;logging.exception("Historical import")
-        finally:state["running"]=False
+        finally:
+            state["running"]=False
+            record(db,"Carga histórica","Importador","error" if state["error"] else "ok","Error de importación" if state["error"] else None,f"{days} días · {state['processed']} activos procesados")
