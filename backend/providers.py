@@ -121,3 +121,35 @@ async def refresh(db,symbols,force=False):
             if not sufficient(s) and os.getenv("ENABLE_PUBLIC_SCRAPING","true").lower()=="true":
                 await web_quotes.recover(db,s,currency,api_only=False,scrape_only=True)
     return read(db)
+
+async def refresh_marketstack_manual(db,symbols):
+    from . import web_quotes,event_logs
+    start=time.monotonic()
+    result={"status":"updated","total":len(symbols),"received":0,"updated":0,"failed":0,"skipped":0}
+    async with httpx.AsyncClient(timeout=10) as client:
+        for s in symbols:
+            began=time.monotonic()
+            status="error";error=None
+            try:
+                if s in EU:
+                    status="aplazada";result["skipped"]+=1
+                    error="Mercado no compatible con esta integración"
+                else:
+                    p,t,prev=await web_quotes.extra_api(client,s,"USD","marketstack",db,manual=True)
+                    q=normalize(p,t,prev,"Marketstack","USD")
+                    with closing(db()) as c,c:
+                        setup(c)
+                        updated=store_quote(c,s,q)
+                    result["received"]+=1
+                    result["updated"]+=int(updated)
+                    status="ok" if updated else "historical only"
+            except httpx.HTTPStatusError as e:
+                error="HTTP "+str(e.response.status_code);result["failed"]+=1
+            except Exception as e:
+                error=str(e) if isinstance(e,ValueError) and str(e).startswith("Marketstack:") else type(e).__name__
+                if "límite mensual" in error:
+                    status="aplazada";result["skipped"]+=1
+                else:result["failed"]+=1
+            event_logs.record(db,"Carga de datos","Marketstack",status,error,s,int((time.monotonic()-began)*1000))
+    event_logs.record(db,"Carga de datos","Marketstack","error" if result["failed"] else "ok",None,f"{result['received']} recibidas · {result['updated']} guardadas en caché · {result['failed']} errores · {result['skipped']} omitidas",int((time.monotonic()-start)*1000))
+    return result
