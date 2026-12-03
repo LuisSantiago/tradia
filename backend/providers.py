@@ -88,7 +88,7 @@ async def refresh(db,symbols,force=False):
         for s in [s for s in missing if force or cooldown.get("symbol:"+s,0)<=now][:len(missing) if force else 4]:
             cooldown["symbol:"+s]=now+300
             ticker,exchange,currency=EU.get(s,(s,None,"USD"))
-            for provider,keyname in (("twelve","TWELVE_DATA_API_KEY"),("finnhub","FINNHUB_API_KEY"),("eodhd","EODHD_API_KEY"),("fmp","FMP_API_KEY"),("marketstack","MARKETSTACK_API_KEY")):
+            for provider,keyname in (("twelve","TWELVE_DATA_API_KEY"),("finnhub","FINNHUB_API_KEY"),("eodhd","EODHD_API_KEY"),("fmp","FMP_API_KEY")):
                 if sufficient(s):break
                 key=os.getenv(keyname)
                 if not key or (s in EU and provider in ("finnhub","fmp","marketstack")):continue
