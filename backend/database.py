@@ -69,7 +69,7 @@ class Connection:
         returning=bool(m and m[1] in IDS and "RETURNING" not in sql.upper())
         if returning:sql+=" RETURNING id"
         try:
-            cur=self.raw.execute(sql,args)
+            cur=self.raw.execute(sql,args) if args else self.raw.execute(sql)
             self.total_changes+=max(0,cur.rowcount) if cur.description is None or returning else 0
             last=cur.fetchone() if returning else None
             return Cursor(cur,rows=[] if returning else None,last=last["id"] if last else None)
