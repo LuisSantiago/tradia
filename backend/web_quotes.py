@@ -98,12 +98,16 @@ async def extra_api(client,s,currency,source,db=None):
         if a["symbol"]!=s:raise ValueError("symbol mismatch")
         return float(a["price"]),int(a["timestamp"]),a.get("previousClose")
     from . import marketstack_budget
-    if db is None or not marketstack_budget.claim_quote(db,s):raise ValueError("Marketstack interval or quota")
+    if db is None or not marketstack_budget.claim_quote(db,s):raise ValueError("Marketstack: consulta aplazada por intervalo de 60 minutos o límite mensual")
     r=await client.get("https://api.marketstack.com/v2/intraday/latest",params={"symbols":s,"access_key":key,"interval":"15min"})
     r.raise_for_status()
     payload=r.json()
     if not isinstance(payload,dict):raise ValueError("Marketstack: invalid response")
-    if payload.get("error"):raise ValueError("Marketstack: API error")
+    if payload.get("error"):
+        error=payload["error"]
+        code=str(error.get("code","unknown")) if isinstance(error,dict) else "unknown"
+        code="".join(ch for ch in code if ch.isalnum() or ch in "_-")[:80]
+        raise ValueError("Marketstack: API error "+code)
     rows=payload.get("data")
     if not isinstance(rows,list) or not rows:raise ValueError("Marketstack: no intraday data")
     for a in rows:
