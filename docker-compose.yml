@@ -3,6 +3,8 @@ services:
     build: .
     restart: unless-stopped
     environment:
+      DATABASE_URL: ${DATABASE_URL:-}
+      MARKETSTACK_MONTHLY_LIMIT: ${MARKETSTACK_MONTHLY_LIMIT:-9000}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-}
