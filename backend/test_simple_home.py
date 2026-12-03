@@ -1,7 +1,7 @@
 import unittest
 from datetime import datetime
 from zoneinfo import ZoneInfo
-from backend.simple_home import clean, signal
+from backend.simple_home import clean, signal, trend_scenarios
 
 class SimpleHomeTests(unittest.TestCase):
     def test_exchange_date_and_duplicate_rows(self):
@@ -26,6 +26,24 @@ class SimpleHomeTests(unittest.TestCase):
         self.assertIsNotNone(result)
         self.assertGreaterEqual(result["samples"],10)
         self.assertEqual(result["historical_rate"],100)
+
+    def test_trend_scenarios_have_explicit_horizons_and_returns(self):
+        result=trend_scenarios([100*1.001**i for i in range(61)])
+        self.assertEqual([x["sessions"] for x in result],[1,5])
+        self.assertAlmostEqual(result[0]["change"],.1,places=4)
+        self.assertAlmostEqual(result[1]["change"],.501,places=3)
+        self.assertEqual([x["samples"] for x in result],[60,12])
+        self.assertTrue(all(x["low"]<=x["change"]<=x["high"] for x in result))
+
+    def test_trend_can_show_losses(self):
+        result=trend_scenarios([100*.999**i for i in range(61)])
+        self.assertTrue(all(x["change"]<0 for x in result))
+        self.assertTrue(all(x["worst"]<0 for x in result))
+
+    def test_trend_rejects_short_or_discontinuous_history(self):
+        self.assertEqual(trend_scenarios([100]*40),[])
+        self.assertEqual(trend_scenarios([100]*60+[50]),[])
+        self.assertEqual(trend_scenarios([100]*60+[0]),[])
 
 if __name__=="__main__":
     unittest.main()
