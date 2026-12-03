@@ -10,7 +10,16 @@ async def recover(db,symbols,days=7):
             rows=[]
             for s in symbols:
                 try:
-                    frame=yf.Ticker(s).history(period="7d" if days<=7 else "1mo",interval="5m",auto_adjust=False,raise_errors=True,timeout=10)
+                    from datetime import datetime,timezone,timedelta
+                    with closing(db()) as c:
+                        providers.setup(c)
+                        last=c.execute("SELECT MAX(ts) FROM quote_history WHERE symbol=? AND source='Yahoo 5Min'",(s,)).fetchone()[0]
+                    end=datetime.now(timezone.utc)-timedelta(minutes=5)
+                    start=max(end-timedelta(days=days),datetime.fromtimestamp(last+300,timezone.utc)) if last else end-timedelta(days=days)
+                    if start>=end:continue
+                    ticker=yf.Ticker(s)
+                    frame=ticker.history(start=start,end=end,interval="5m",auto_adjust=False,raise_errors=True,timeout=10)
+                    if ticker.history_metadata.get("currency")!=providers.EU.get(s,(s,None,"USD"))[2]:continue
                     currency=providers.EU.get(s,(s,None,"USD"))[2]
                     for t,v in frame["Close"].items():
                         p=float(v);ts=int(t.timestamp())
@@ -23,26 +32,8 @@ async def recover(db,symbols,days=7):
             c.executemany("INSERT OR IGNORE INTO quote_history VALUES(?,?,?,?,?,?)",rows)
             return {"inserted":c.total_changes-before,"enabled":True}
 async def recover_daily(db,symbols):
-    if os.getenv("ENABLE_YFINANCE","false").lower()!="true":return
-    async with lock:
-        import yfinance as yf
-        def fetch():
-            rows=[]
-            for s in symbols:
-                try:
-                    ticker=yf.Ticker(s)
-                    frame=ticker.history(period="3mo",interval="1d",auto_adjust=False,raise_errors=True,timeout=10)
-                    currency=providers.EU.get(s,(s,None,"USD"))[2]
-                    if ticker.history_metadata.get("currency")!=currency:continue
-                    for t,v in frame["Close"].items():
-                        p=float(v);ts=int(t.timestamp())
-                        if math.isfinite(p) and p>0 and 0<ts<time.time()-86400:rows.append((s,ts,p,currency,"Yahoo Daily",None))
-                except Exception:logging.warning("Daily history unavailable for %s",s)
-            return rows
-        rows=await asyncio.to_thread(fetch)
-        with closing(db()) as c,c:
-            c.execute("CREATE TABLE IF NOT EXISTS daily_history(symbol TEXT,ts INTEGER,price REAL,currency TEXT,source TEXT,PRIMARY KEY(symbol,ts,source))")
-            c.executemany("INSERT OR REPLACE INTO daily_history VALUES(?,?,?,?,?)",rows)
+    from . import history_import
+    await history_import.run(db,symbols,90)
 
 async def eod_quote(client,s):
     key=os.getenv("EODHD_API_KEY")
@@ -57,7 +48,10 @@ async def eod_quote(client,s):
 async def loop(db,symbols):
     while True:
         try:
-            if os.getenv("ENABLE_YFINANCE","false").lower()=="true":
-                await recover(db,symbols)
+            # Avoid repeated downloads outside trading sessions.
+            from .alerts import session
+            active=[s for s in symbols if session(s)]
+            if active and os.getenv("ENABLE_YFINANCE","false").lower()=="true":
+                await recover(db,active,days=1)
         except Exception:logging.exception("Global history recovery failed")
         await asyncio.sleep(900)
