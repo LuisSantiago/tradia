@@ -48,9 +48,31 @@ def signal(prices):
     return {"change": round(drop * 100, 2), "hits": hits, "samples": total,
             "historical_rate": round(hits / total * 100), "volatility": round(vol*100, 2)}
 
+def trend_scenarios(prices):
+    """Conditional extrapolation of recent price behavior, not a prediction."""
+    if len(prices) < 41:
+        return []
+    recent = prices[-61:]
+    if any(not math.isfinite(p) or p <= 0 for p in recent):
+        return []
+    # Exclude discontinuities that can be caused by splits or extraordinary events.
+    if any(abs(b / a - 1) > .15 for a, b in zip(recent, recent[1:])):
+        return []
+    scenarios = []
+    for horizon in (1, 5):
+        changes = [(recent[i] / recent[i-horizon] - 1) * 100
+                   for i in range(len(recent)-1, horizon-1, -horizon)]
+        if len(changes) < 8:
+            continue
+        low, _, high = statistics.quantiles(changes, n=4, method="inclusive")
+        scenarios.append({"sessions":horizon, "change":round(statistics.median(changes),4),
+                          "low":round(low,4), "high":round(high,4),
+                          "worst":round(min(changes),4), "samples":len(changes)})
+    return scenarios
+
 def home(db, names, include_signals=True):
     now = time.time()
-    picks, examples = [], []
+    picks, examples, projections = [], [], []
     from . import providers
     quotes = providers.read(db)
     with closing(db()) as c, c:
@@ -86,9 +108,14 @@ def home(db, names, include_signals=True):
                     "source":q.get("source") or source, "change":round((p/prev-1)*100,4),
                     "intraday":True, "timestamp":stamp})
             if include_signals and symbol in ESTABLISHED:
+                if len(rows) >= 41 and now-end_ts <= 4*86400 and all(
+                        b[0]-a[0]<=5*86400 for a,b in zip(rows[-61:][:-1], rows[-61:][1:])):
+                    for scenario in trend_scenarios(prices):
+                        projections.append(dict(scenario, symbol=symbol, name=name,
+                                                currency=currency, source=source, date=day(end_ts,tz)))
                 result = signal(prices)
                 if result and all(b[0]-a[0]<=7*86400 for a,b in zip(rows[-35:],rows[-34:])):
                     picks.append(dict(result, symbol=symbol, name=name, date=day(end_ts, tz), source=source))
     picks.sort(key=lambda x:(-x["historical_rate"],-x["samples"],x["volatility"]))
     examples.sort(key=lambda x:(not x.get("intraday"),x["sessions"],x["symbol"]))
-    return {"picks":picks[:5], "examples":examples, "generated":int(now), "fundamentals_verified":False}
+    return {"picks":picks[:5], "examples":examples, "projections":projections, "generated":int(now), "fundamentals_verified":False}
