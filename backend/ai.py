@@ -20,13 +20,6 @@ async def analyze(db,symbols):
             setup(c);providers.setup(c)
             previous=c.execute("SELECT created,report FROM ai_reports WHERE model=? ORDER BY id DESC LIMIT 1",(model_label,)).fetchone()
             if previous and time.time()-previous[0]<120:return {"created":previous[0],"report":previous[1],"cached":True}
-        from . import global_history
-        with closing(db()) as c,c:
-            c.execute("CREATE TABLE IF NOT EXISTS daily_history(symbol TEXT,ts INTEGER,price REAL,currency TEXT,source TEXT,PRIMARY KEY(symbol,ts,source))")
-            stale=[s for s in symbols if not c.execute("SELECT 1 FROM daily_history WHERE symbol=? AND ts>=? LIMIT 1",(s,int(time.time())-4*86400)).fetchone()]
-        if stale:
-            try:await global_history.recover_daily(db,stale)
-            except Exception:pass
         data=[];missing=[]
         with closing(db()) as c,c:
             for s in symbols:
@@ -39,7 +32,7 @@ async def analyze(db,symbols):
                 series=max(groups.values(),key=lambda x:(x[-1][0]-x[0][0],len(x)),default=[])
                 if not series or series[-1][0]-series[0][0]<55*86400 or series[-1][0]<time.time()-5*86400:missing.append(s)
                 data.append({"symbol":s,"name":symbols[s],"metrics":a,"daily_prices":series})
-        research=os.getenv("AI_WEB_RESEARCH","false").lower()=="true" and bool(missing)
+        research=False
         if not data:raise ValueError("No hay datos disponibles")
         payload=json.dumps({"assets":data,"missing_60d":missing,"as_of":int(time.time())},ensure_ascii=False)
         instructions="Analiza todas las empresas y todo el histórico diario disponible de los últimos 30 y 60 días naturales, compara rendimientos, tendencia, volatilidad y caídas desde máximos. No mezcles monedas ni fuentes, distingue cierres diarios de muestras intradía y no confundas rendimiento pasado con rentabilidad futura. En español sencillo, mójate: ordena las 10 empresas en las que invertirías hipotéticamente según atractivo y riesgo, si hay suficientes datos. Si no hay diez candidatas justificables, incluye menos y explica por qué. No inventes datos, no garantices ganancias, no ejecutes órdenes. Devuelve Markdown: ## Resumen, ## Top 10 inversiones con tabla Posición | Empresa | 30 días (%) | 60 días (%) | Riesgo | Decisión | Motivo sencillo. Una fila por empresa, escribe Empresa como Nombre (TICKER) exacto del input, motivo de máximo 25 palabras. Usa N/D si falta cobertura, indica fecha y fuente en ## Cobertura. Añade ## Cuándo esperar y riesgos. No HTML ni bloques de código."
