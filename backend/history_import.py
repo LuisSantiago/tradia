@@ -6,13 +6,16 @@ from contextlib import closing
 import httpx
 from . import providers
 lock=asyncio.Lock()
+from contextvars import ContextVar
+window=ContextVar("history_window",default=None)
 state={"running":False}
 def setup(c):
     c.execute("CREATE TABLE IF NOT EXISTS daily_history(symbol TEXT,ts INTEGER,price REAL,currency TEXT,source TEXT,PRIMARY KEY(symbol,ts,source))")
 def bounds(s,days):
     tz=ZoneInfo("Europe/Zurich" if s.endswith(".SW") else "Europe/Madrid" if s in providers.EU else "America/New_York")
     today=datetime.now(tz).date()
-    return tz,today-timedelta(days=days),today
+    start,end=window.get() or (today-timedelta(days=days),today)
+    return tz,start,end
 def valid(s,day,p,currency,source,days):
     tz,start,end=bounds(s,days)
     p=float(p)
@@ -81,14 +84,26 @@ async def fmp(client,s,days):
     response.raise_for_status();a=response.json()
     if not isinstance(a,list):raise ValueError("FMP history unavailable")
     return [r for b in a if b.get("symbol")==s and (r:=valid(s,datetime.fromisoformat(b["date"]).date(),b["close"],"USD","FMP Daily",days))]
+async def marketstack(client,s,days):
+    key=os.getenv("MARKETSTACK_API_KEY")
+    if not key or s in providers.EU:return []
+    _,start,end=bounds(s,days)
+    response=await client.get("https://api.marketstack.com/v2/eod",params={"access_key":key,"symbols":s,"date_from":start.isoformat(),"date_to":(end-timedelta(days=1)).isoformat(),"limit":1000})
+    response.raise_for_status()
+    return [r for b in response.json()["data"] if b.get("symbol")==s and b.get("exchange") in ("XNAS","XNYS","ARCX","XASE") and (r:=valid(s,datetime.fromisoformat(b["date"]).date(),b["close"],"USD","Marketstack Daily",days))]
 def saved(c,s,days):
     setup(c)
     tz,start,end=bounds(s,days)
-    groups={}
-    for row in c.execute("SELECT symbol,ts,price,currency,source FROM daily_history WHERE symbol=? AND ts>=? ORDER BY ts",(s,int(datetime.combine(start,datetime.min.time(),tz).timestamp()))):
-        if datetime.fromtimestamp(row[1],tz).date()<end and row[2]>0:
-            groups.setdefault((row[3],row[4]),{})[datetime.fromtimestamp(row[1],tz).date()]=tuple(row)
-    return max((list(g.values()) for g in groups.values()),key=len,default=[])
+    result={}
+    for row in c.execute("SELECT symbol,ts,price,currency,source FROM daily_history WHERE symbol=? AND ts>=? ORDER BY ts,rowid",(s,int(datetime.combine(start,datetime.min.time(),tz).timestamp()))):
+        day=datetime.fromtimestamp(row[1],tz).date()
+        if start<=day<end and math.isfinite(row[2]) and row[2]>0 and row[3]==providers.EU.get(s,(s,None,"USD"))[2]:result.setdefault(day,tuple(row))
+    return list(result.values())
+def gaps(s,days,rows):
+    tz,start,end=bounds(s,days)
+    existing={datetime.fromtimestamp(r[1],tz).date() for r in rows}
+    missing=[start+timedelta(days=i) for i in range((end-start).days) if (start+timedelta(days=i)).weekday()<5 and start+timedelta(days=i) not in existing]
+    return missing
 def ample(rows,days):
     return len(rows)>=int(days*.60) and max(r[1] for r in rows)-min(r[1] for r in rows)>=(days-7)*86400 if rows else False
 def persist(db,rows):
@@ -99,8 +114,9 @@ def persist(db,rows):
                 c.execute("PRAGMA busy_timeout=30000")
                 with c:
                     setup(c)
-                    c.executemany("INSERT OR REPLACE INTO daily_history(symbol,ts,price,currency,source) VALUES(?,?,?,?,?)",rows)
-                return len(rows)
+                    before=c.total_changes
+                    c.executemany("INSERT INTO daily_history(symbol,ts,price,currency,source) SELECT ?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM daily_history WHERE symbol=? AND ts=? AND currency=?)",[(*r,r[0],r[1],r[3]) for r in rows])
+                return c.total_changes-before
         except sqlite3.OperationalError as e:
             if not any(x in str(e).lower() for x in ("locked","busy")) or attempt==5:raise
             time.sleep(min(2**attempt,10))
@@ -114,21 +130,28 @@ async def run(db,symbols,days):
                 for s in symbols:
                     attempts=[];count=0
                     best=await asyncio.to_thread(read_saved,db,s,days)
-                    for label,fetch in (("Alpaca",lambda:alpaca(client,s,days)),("Twelve Data",lambda:twelve(client,s,days)),("EODHD",lambda:eodhd(client,s,days)),("FMP",lambda:fmp(client,s,days)),("Alpha Vantage",lambda:alpha(client,s,days)),("Yahoo Chart",lambda:chart(client,s,days)),("Yahoo",lambda:yahoo(s,days))):
+                    for label,fetch in (("Alpaca",lambda:alpaca(client,s,days)),("Twelve Data",lambda:twelve(client,s,days)),("EODHD",lambda:eodhd(client,s,days)),("FMP",lambda:fmp(client,s,days)),("Marketstack",lambda:marketstack(client,s,days)),("Alpha Vantage",lambda:alpha(client,s,days)),("Yahoo Chart",lambda:chart(client,s,days)),("Yahoo",lambda:yahoo(s,days))):
+                        missing=gaps(s,days,best)
+                        if not missing:break
+                        token=window.set((min(missing),max(missing)+timedelta(days=1)))
                         try:
                             rows=await fetch()
+                            rows=[r for r in rows if datetime.fromtimestamp(r[1],bounds(s,days)[0]).date() in missing]
+                            window.reset(token);token=None
                             if rows:
                                 try:
-                                    count+=await asyncio.to_thread(persist,db,rows)
+                                    stored=await asyncio.to_thread(persist,db,rows)
+                                    count+=stored
                                 except sqlite3.Error as e:
                                     attempts.append({"source":label,"rows":len(rows),"stored":0,"error":"SQLite: "+str(e)})
                                     continue
                                 best=await asyncio.to_thread(read_saved,db,s,days)
-                            attempts.append({"source":label,"rows":len(rows),"stored":len(rows)})
-                            if ample(best,days):break
+                            attempts.append({"source":label,"rows":len(rows),"stored":stored if rows else 0})
                         except Exception as e:
                             attempts.append({"source":label,"error":"HTTP "+str(e.response.status_code) if isinstance(e,httpx.HTTPStatusError) else str(e) if isinstance(e,sqlite3.Error) else type(e).__name__})
                             logging.warning("Daily import failed: %s %s",s,label)
+                        finally:
+                            if token is not None:window.reset(token)
                     state["results"].append({"symbol":s,"stored":count,"sessions":len(best),"source":best[0][4] if best else None,"attempts":attempts,"coverage":"ample" if ample(best,days) else "partial" if best else "missing"})
                     state["processed"]+=1
         except Exception as e:state["error"]=str(e) if isinstance(e,sqlite3.Error) else type(e).__name__;logging.exception("Historical import")
