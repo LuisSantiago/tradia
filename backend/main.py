@@ -224,7 +224,7 @@ def risk_analysis(symbol: str):
 @app.post("/api/ai/analyze", dependencies=[Depends(admin)])
 async def ai_analyze():
     from . import ai
-    try:return await ai.analyze(db,NAMES)
+    try:return await ai.analyze(db,{s:NAMES[s] for s in active_symbols()})
     except ValueError as e:raise HTTPException(400,str(e))
     except httpx.HTTPError:raise HTTPException(502,"Error del proveedor de IA; revisa clave, saldo y modelo")
 
@@ -315,10 +315,10 @@ async def refresh_market():
     if market_lock.locked():return {"status":"busy"}
     async with market_lock:
         if os.getenv("MARKETSTACK_API_KEY"):
-            return await providers.refresh_marketstack_manual(db,SYMBOLS)
+            return await providers.refresh_marketstack_manual(db,active_symbols())
         start=time.monotonic()
         try:
-            q=await providers.refresh(db,SYMBOLS,force=True)
+            q=await providers.refresh(db,active_symbols(),force=True)
             result={"status":"updated","fresh":sum(0<=time.time()-providers.stamp(x)<=180 for x in q.values()),"total":len(SYMBOLS)}
             event_logs.record(db,"Carga de datos","Automático","ok",detail=f"{result['fresh']} cotizaciones recientes",elapsed_ms=int((time.monotonic()-start)*1000))
             return result
@@ -485,11 +485,11 @@ def portfolio_stats(u=Depends(auth)):
 from . import history_import
 @app.post("/api/historical-import",dependencies=[Depends(admin)])
 async def start_historical_import(days:int=30):
-    if days not in (30,90):raise HTTPException(400,"Periodo inválido")
+    if days not in (7,30,90):raise HTTPException(400,"Periodo inválido")
     task=getattr(app.state,"manual_history",None)
     if task and not task.done():return {"status":"running"}
     history_import.state.update(running=True,days=days,total=len(SYMBOLS),processed=0,results=[],error=None)
-    app.state.manual_history=asyncio.create_task(history_import.run(db,SYMBOLS,days))
+    app.state.manual_history=asyncio.create_task(history_import.run(db,active_symbols(),days))
     return {"status":"started"}
 @app.get("/api/historical-import",dependencies=[Depends(admin)])
 def historical_import_status():return history_import.state
@@ -502,7 +502,7 @@ def showcase():
     return HTMLResponse(Path(__file__).with_name("showcase.html").read_text(encoding="utf-8"))
 def job_actions():
     from . import ai,history_import
-    return {"history30":lambda:history_import.run(db,SYMBOLS,30),"history90":lambda:history_import.run(db,SYMBOLS,90),"quotes":lambda:providers.refresh(db,SYMBOLS),"ai":lambda:ai.analyze(db,NAMES)}
+    return {"history30":lambda:history_import.run(db,active_symbols(),30),"history90":lambda:history_import.run(db,active_symbols(),90),"quotes":lambda:providers.refresh(db,active_symbols()),"ai":lambda:ai.analyze(db,NAMES)}
 class JobSetting(BaseModel):
     enabled:bool
     hour:str=Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
@@ -612,3 +612,22 @@ def event_history():
         items=[dict(r) for r in c.execute("SELECT ts,kind,provider,status,error,detail,elapsed_ms FROM event_logs ORDER BY ts DESC LIMIT 500")]
         items.extend(dict(r) for r in c.execute("SELECT ts,'Cotización' AS kind,source AS provider,CASE WHEN status='ok' THEN 'ok' WHEN status='historical only or invalid' THEN 'sin datos' WHEN status LIKE '%aplazada%' THEN 'aplazada' ELSE 'error' END AS status,CASE WHEN status='ok' THEN NULL ELSE status END AS error,symbol AS detail,elapsed_ms FROM source_attempts ORDER BY ts DESC LIMIT 500"))
         return sorted(items,key=lambda x:x["ts"],reverse=True)[:500]
+
+def active_symbols():
+    with closing(db()) as c,c:
+        c.execute("CREATE TABLE IF NOT EXISTS instrument_settings(symbol TEXT PRIMARY KEY, enabled INTEGER NOT NULL)")
+        disabled={r[0] for r in c.execute("SELECT symbol FROM instrument_settings WHERE enabled=0")}
+    return [s for s in SYMBOLS if s not in disabled]
+
+@app.get("/api/settings/instruments",dependencies=[Depends(admin)])
+def instrument_settings():
+    active=set(active_symbols())
+    return [{"symbol":s,"name":NAMES[s],"enabled":s in active} for s in SYMBOLS]
+
+@app.put("/api/settings/instruments/{symbol}",dependencies=[Depends(admin)])
+def set_instrument(symbol:str,enabled:bool):
+    if symbol not in SYMBOLS:raise HTTPException(404,"Activo desconocido")
+    with closing(db()) as c,c:
+        c.execute("CREATE TABLE IF NOT EXISTS instrument_settings(symbol TEXT PRIMARY KEY, enabled INTEGER NOT NULL)")
+        c.execute("INSERT INTO instrument_settings(symbol,enabled) VALUES(?,?) ON CONFLICT(symbol) DO UPDATE SET enabled=excluded.enabled",(symbol,int(enabled)))
+    return {"ok":True}
