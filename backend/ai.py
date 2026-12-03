@@ -8,6 +8,8 @@ lock=asyncio.Lock()
 def setup(c):
     c.execute("CREATE TABLE IF NOT EXISTS ai_reports(id INTEGER PRIMARY KEY, created INTEGER, model TEXT, report TEXT, input_json TEXT)")
 
+from .event_logs import tracked
+@tracked("Análisis IA",lambda:os.getenv("AI_PROVIDER","openai"))
 async def analyze(db,symbols):
     provider=os.getenv("AI_PROVIDER","openai").strip().lower()
     if provider not in ("openai","deepseek"):raise ValueError("AI_PROVIDER debe ser openai o deepseek")
