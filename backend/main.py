@@ -52,6 +52,14 @@ class Trade(BaseModel):
     amount_eur: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
     date: date
 
+def lock_trade_writes(c):
+    # Serialize portfolio mutations until validation and commit/rollback finish.
+    # SQLite uses a reserved write transaction; PostgreSQL uses a transaction-scoped table lock.
+    if isinstance(c, sqlite3.Connection):
+        c.execute("BEGIN IMMEDIATE")
+    else:
+        c.execute("LOCK TABLE trades IN SHARE ROW EXCLUSIVE MODE")
+
 def trade_rows(c,uid):
     return c.execute("SELECT * FROM trades WHERE user_id=? ORDER BY created,id",(uid,)).fetchall()
 
@@ -101,7 +109,7 @@ def trade(t: Trade,u=Depends(auth)):
     if t.date>datetime.now(tz).date():raise HTTPException(400,"Fecha futura")
     created=int(datetime.combine(t.date,day_time(23,59,59),tz).timestamp())
     with closing(db()) as c,c:
-        c.execute("BEGIN IMMEDIATE")
+        lock_trade_writes(c)
         cur=c.execute("INSERT INTO trades(symbol,side,cents,fee_cents,price_eur,quantity,created,user_id) VALUES(?,?,?,?,?,?,?,?)",(t.symbol,t.side,int(t.amount_eur*100),0,"cash-close","0",created,u["id"]))
         try:summarize_trades(trade_rows(c,u["id"]))
         except ValueError as e:raise HTTPException(400,str(e))
@@ -110,7 +118,7 @@ def trade(t: Trade,u=Depends(auth)):
 @app.delete("/api/trades/{trade_id}", dependencies=[Depends(auth)])
 def delete_trade(trade_id:int,u=Depends(auth)):
     with closing(db()) as c,c:
-        c.execute("BEGIN IMMEDIATE")
+        lock_trade_writes(c)
         cur=c.execute("DELETE FROM trades WHERE id=? AND user_id=?",(trade_id,u["id"]))
         if not cur.rowcount:raise HTTPException(404,"Operación no encontrada")
         try:summarize_trades(trade_rows(c,u["id"]))
