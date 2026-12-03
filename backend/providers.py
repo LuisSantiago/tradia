@@ -123,33 +123,59 @@ async def refresh(db,symbols,force=False):
     return read(db)
 
 async def refresh_marketstack_manual(db,symbols):
-    from . import web_quotes,event_logs
+    from . import event_logs,marketstack_budget,history_import
+    from datetime import time as clock
+    from zoneinfo import ZoneInfo
     start=time.monotonic()
     result={"status":"updated","total":len(symbols),"received":0,"updated":0,"failed":0,"skipped":0}
-    async with httpx.AsyncClient(timeout=10) as client:
-        for s in symbols:
-            began=time.monotonic()
-            status="error";error=None
-            try:
-                if s in EU:
-                    status="aplazada";result["skipped"]+=1
-                    error="Mercado no compatible con esta integración"
+    seen=set()
+    async with httpx.AsyncClient(timeout=45) as client:
+        for group in ([(s,s,"USD") for s in symbols if s not in EU],[(s,EU[s][0],EU[s][2]) for s in symbols if s in EU]):
+            if not group:continue
+            for offset in range(0,len(group),100):
+                batch=group[offset:offset+100]
+                began=time.monotonic()
+                error=None;data=[]
+                if not marketstack_budget.reserve(db,len(batch)):
+                    error="Límite mensual alcanzado"
                 else:
-                    p,t,prev=await web_quotes.extra_api(client,s,"USD","marketstack",db,manual=True)
-                    q=normalize(p,t,prev,"Marketstack","USD")
-                    with closing(db()) as c,c:
-                        setup(c)
-                        updated=store_quote(c,s,q)
-                    result["received"]+=1
-                    result["updated"]+=int(updated)
-                    status="ok" if updated else "historical only"
-            except httpx.HTTPStatusError as e:
-                error="HTTP "+str(e.response.status_code);result["failed"]+=1
-            except Exception as e:
-                error=str(e) if isinstance(e,ValueError) and str(e).startswith("Marketstack:") else type(e).__name__
-                if "límite mensual" in error:
-                    status="aplazada";result["skipped"]+=1
-                else:result["failed"]+=1
-            event_logs.record(db,"Carga de datos","Marketstack",status,error,s,int((time.monotonic()-began)*1000))
-    event_logs.record(db,"Carga de datos","Marketstack","error" if result["failed"] else "ok",None,f"{result['received']} recibidas · {result['updated']} guardadas en caché · {result['failed']} errores · {result['skipped']} omitidas",int((time.monotonic()-start)*1000))
+                    try:
+                        response=await client.get("https://api.marketstack.com/v2/eod/latest",params={"access_key":os.getenv("MARKETSTACK_API_KEY"),"symbols":",".join(x[1] for x in batch),"limit":1000})
+                        response.raise_for_status()
+                        data=response.json()["data"]
+                        if not isinstance(data,list):raise ValueError("Invalid data")
+                    except httpx.HTTPStatusError as e:error="HTTP "+str(e.response.status_code)
+                    except Exception as e:error=type(e).__name__
+                for s,ticker,currency in batch:
+                    status="error";reason=error
+                    try:
+                        allowed={"XNAS","XNYS","ARCX","XASE"} if s not in EU else {"XMAD"} if currency=="EUR" else {"XSWX"}
+                        rows=[a for a in data if a.get("symbol")==ticker and a.get("exchange") in allowed and a.get("price_currency")==currency]
+                        if rows:
+                            a=max(rows,key=lambda a:a["date"])
+                            day=datetime.fromisoformat(a["date"]).date()
+                            zone=ZoneInfo("America/New_York" if s not in EU else "Europe/Madrid" if currency=="EUR" else "Europe/Zurich")
+                            t=int(datetime.combine(day,clock(16 if s not in EU else 17,0 if s not in EU else 30),zone).timestamp())
+                            p=float(a["close"])
+                            if not math.isfinite(p) or p<=0 or t>time.time():raise ValueError("Invalid close")
+                            q=normalize(p,t,None,"Marketstack EOD",currency);q["kind"]="eod"
+                            with closing(db()) as c,c:
+                                setup(c);history_import.setup(c)
+                                updated=store_quote(c,s,q)
+                                c.execute("INSERT INTO daily_history(symbol,ts,price,currency,source) SELECT ?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM daily_history WHERE symbol=? AND ts=? AND currency=?)",(s,t,p,currency,"Marketstack EOD",s,t,currency))
+                            seen.add(s);result["received"]+=1;result["updated"]+=int(updated)
+                            status="ok" if updated else "historical only";reason=None
+                        else:reason=reason or "Sin cierre válido para mercado y moneda"
+                    except Exception as e:reason=type(e).__name__
+                    if status=="error":
+                        if reason=="Límite mensual alcanzado":status="aplazada";result["skipped"]+=1
+                        else:result["failed"]+=1
+                    event_logs.record(db,"Carga de datos","Marketstack EOD",status,reason,s,int((time.monotonic()-began)*1000))
+    missing=[s for s in symbols if s not in seen]
+    if missing:
+        try:await refresh(db,missing,force=True)
+        except Exception as e:event_logs.record(db,"Carga de datos","Alternativos","error",type(e).__name__)
+    cached=read(db)
+    result["available"]=sum(bool(cached.get(s)) for s in symbols)
+    event_logs.record(db,"Carga de datos","Marketstack EOD","error" if result["failed"] else "ok",None,f"{result['received']} cierres recibidos · {result['available']}/{len(symbols)} con datos",int((time.monotonic()-start)*1000))
     return result
