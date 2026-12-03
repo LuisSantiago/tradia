@@ -104,12 +104,14 @@ async def extra_api(client,s,currency,source):
     if t.tzinfo is None:raise ValueError("missing timezone")
     return float(a["last"]),int(t.timestamp()),None
 
-async def recover(db,s,currency,test_all=False):
+async def recover(db,s,currency,test_all=False,api_only=False,scrape_only=False):
     from . import providers
     async with lock:
         results=[]
         async with httpx.AsyncClient(timeout=8,follow_redirects=False,headers={"User-Agent":"Tradia personal dashboard"}) as client:
-            for source,fn in [("nasdaq",lambda:nasdaq(client,s)),("google",lambda:google(client,s)),("yfinance",lambda:yahoo_library(s,currency)),("yahoo",lambda:public_sources.scrape(client,s,currency)),("bing",lambda:bing(client,s,currency)),("stooq",lambda:stooq(client,s,currency))]+[(k,lambda k=k:extra_api(client,s,currency,k)) for k in ("alpha_vantage","fmp","marketstack")]:
+            for source,fn in [(k,lambda k=k:extra_api(client,s,currency,k)) for k in ("fmp","marketstack")]+[("nasdaq",lambda:nasdaq(client,s)),("google",lambda:google(client,s)),("yfinance",lambda:yahoo_library(s,currency)),("yahoo",lambda:public_sources.scrape(client,s,currency)),("bing",lambda:bing(client,s,currency)),("stooq",lambda:stooq(client,s,currency))]:
+                is_api=source in ("fmp","marketstack","alpha_vantage")
+                if (api_only and not is_api) or (scrape_only and is_api):continue
                 if source not in enabled(db) or (source in ("alpha_vantage","fmp","marketstack") and not os.getenv({"alpha_vantage":"ALPHA_VANTAGE_API_KEY","fmp":"FMP_API_KEY","marketstack":"MARKETSTACK_API_KEY"}[source])) or (source=="nasdaq" and "." in s):continue
                 now=int(time.time());start=time.monotonic();q=None
                 if cooldowns.get(source,0)>now or cooldowns.get((source,s),0)>now:continue
@@ -117,7 +119,7 @@ async def recover(db,s,currency,test_all=False):
                 try:
                     p,t,prev=await fn()
                     if not math.isfinite(p) or p<=0 or not 0<t<=now:raise ValueError("invalid quote")
-                    q=providers.normalize(p,t,prev,source+" (web)",currency);status="ok"
+                    q=providers.normalize(p,t,prev,source+(" (API)" if is_api else " (web)"),currency);status="ok"
                 except httpx.HTTPStatusError as e:
                     status="HTTP "+str(e.response.status_code)
                     if e.response.status_code in (401,403,429):cooldowns[source]=now+1800
