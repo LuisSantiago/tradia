@@ -597,3 +597,8 @@ def database_test():
         return {"ok":True,"engine":"PostgreSQL" if os.getenv("DATABASE_URL") else "SQLite","elapsed_ms":round((time.monotonic()-start)*1000,1)}
     except Exception:
         raise HTTPException(503,"No se pudo conectar a la base de datos")
+
+@app.get("/api/marketstack/usage",dependencies=[Depends(admin)])
+def marketstack_usage():
+    from .marketstack_budget import status
+    return status(db)
