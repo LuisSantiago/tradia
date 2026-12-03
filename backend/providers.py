@@ -6,6 +6,8 @@ from . import public_sources
 
 EU={"IBE.MC":("IBE","BME","EUR"),"ELE.MC":("ELE","BME","EUR"),"REP.MC":("REP","BME","EUR"),"NESN.SW":("NESN","SIX","CHF")}
 cooldown={}
+request_status={}
+
 def setup(c):
     c.execute("CREATE TABLE IF NOT EXISTS quotes_cache(symbol TEXT PRIMARY KEY, payload TEXT NOT NULL, ts INTEGER NOT NULL)")
     c.execute("CREATE TABLE IF NOT EXISTS quote_history(symbol TEXT, ts INTEGER, price REAL, currency TEXT, source TEXT, previous_close REAL, PRIMARY KEY(symbol,ts,source))")
@@ -37,63 +39,83 @@ def store_quote(c,s,q):
     except (ValueError,TypeError,KeyError,OverflowError):return False
 
 async def request(client,provider,url,**kw):
-    if cooldown.get(provider,0)>time.time():return None
+    if cooldown.get(provider,0)>time.time():
+        request_status[provider]="cooldown";return None
     try:
         r=await client.get(url,**kw)
+        request_status[provider]="HTTP "+str(r.status_code)
         if r.status_code==429:
             cooldown[provider]=time.time()+900
             return None
         r.raise_for_status()
         return r.json()
-    except (httpx.HTTPError,ValueError):
+    except (httpx.HTTPError,ValueError) as e:
+        request_status[provider]="HTTP "+str(e.response.status_code) if isinstance(e,httpx.HTTPStatusError) else type(e).__name__
         cooldown[provider]=time.time()+120
         return None
-async def refresh(db,symbols):
-    now=int(time.time()); cached=read(db); fresh={}
-    async with httpx.AsyncClient(timeout=10) as client:
-        key=os.getenv("ALPACA_API_KEY"); secret=os.getenv("ALPACA_SECRET_KEY")
-        if key and secret:
-            data=await request(client,"alpaca","https://data.alpaca.markets/v2/stocks/snapshots",params={"symbols":",".join(s for s in symbols if s not in EU),"feed":"iex"},headers={"APCA-API-KEY-ID":key,"APCA-API-SECRET-KEY":secret})
-            for s,q in (data or {}).items():
-                if isinstance(q,dict) and stamp(q)>0:
-                    fresh[s]={**q,"source":"Alpaca IEX","currency":"USD"}
-        missing=[s for s in symbols if now-max(stamp(fresh.get(s,{})),stamp(cached.get(s,{})))>180]
-        # Bound fallback requests: rotate across symbols, at most four per minute.
-        missing.sort(key=lambda s:(cooldown.get("symbol:"+s,0)>now,stamp(cached.get(s,{}))))
-        for s in [x for x in missing if cooldown.get("symbol:"+x,0)<=now][:4]:
-            cooldown["symbol:"+s]=now+300
-            td=os.getenv("TWELVE_DATA_API_KEY")
-            if td:
-                ticker,exchange,currency=EU.get(s,(s,None,"USD"))
-                params={"symbol":ticker,"apikey":td}
-                if exchange:params["exchange"]=exchange
-                q=await request(client,"twelve","https://api.twelvedata.com/quote",params=params)
-                if q and q.get("code")==429:cooldown["twelve"]=now+900
-                try:
-                    candidate=normalize(q["close"],q["timestamp"],q.get("previous_close"),"Twelve Data",currency)
-                    if stamp(candidate)>stamp(fresh.get(s,{})):fresh[s]=candidate
-                except (KeyError,TypeError,ValueError):pass
-            if s not in EU and now-stamp(fresh.get(s,{}))>180 and os.getenv("FINNHUB_API_KEY"):
-                q=await request(client,"finnhub","https://finnhub.io/api/v1/quote",params={"symbol":s,"token":os.getenv("FINNHUB_API_KEY")})
-                try:
-                    candidate=normalize(q["c"],q["t"],q["pc"],"Finnhub","USD")
-                    if stamp(candidate)>stamp(fresh.get(s,{})):fresh[s]=candidate
-                except (KeyError,TypeError,ValueError):pass
-            if now-max(stamp(fresh.get(s,{})),stamp(cached.get(s,{})))>180:
-                from .global_history import eod_quote
-                candidate=await eod_quote(client,s)
-                if candidate and stamp(candidate)>stamp(fresh.get(s,{})):fresh[s]=candidate
-    with closing(db()) as c,c:
-        setup(c)
-        for s,q in fresh.items():
-            store_quote(c,s,q)
+async def refresh(db,symbols,force=False):
     from . import web_quotes
-    if os.getenv("ENABLE_PUBLIC_SCRAPING","true").lower()=="true":
-        latest=read(db)
-        from .alerts import session
-        candidates=[s for s in symbols if (session(s) or not latest.get(s)) and now-stamp(latest.get(s,{}))>180 and cooldown.get("extra:"+s,0)<=now]
-        candidates.sort(key=lambda s:cooldown.get("extra:"+s,0))
-        for s in candidates[:4]:
-            cooldown["extra:"+s]=now+300
-            await web_quotes.recover(db,s,EU.get(s,(s,None,"USD"))[2])
+    from .global_history import eod_quote
+    from .alerts import session
+    now=int(time.time());cached=read(db);fresh={}
+    def log(s,source,status,start,q=None):
+        with closing(db()) as c,c:
+            web_quotes.setup(c);setup(c)
+            if q:
+                updated=store_quote(c,s,q)
+                status="ok" if updated else "historical only or invalid"
+            c.execute("INSERT INTO source_attempts(symbol,source,ts,status,elapsed_ms,quote_ts) VALUES(?,?,?,?,?,?)",(s,source,now,status,int((time.monotonic()-start)*1000),stamp(q) if q else None))
+    def accept(s,q):
+        try:return q and stamp(q)>0 and stamp(q)<=time.time()+5 and math.isfinite(float(q["latestTrade"]["p"])) and float(q["latestTrade"]["p"])>0 and q["currency"]==EU.get(s,(s,None,"USD"))[2]
+        except (KeyError,TypeError,ValueError):return False
+    def sufficient(s):
+        q=fresh.get(s,{})
+        return accept(s,q) and (now-stamp(q)<=180 or (not session(s) and stamp(q)>=stamp(cached.get(s,{})) and now-stamp(q)<=4*86400))
+    async with httpx.AsyncClient(timeout=10) as client:
+        key=os.getenv("ALPACA_API_KEY");secret=os.getenv("ALPACA_SECRET_KEY")
+        us=[s for s in symbols if s not in EU]
+        if key and secret and us:
+            start=time.monotonic()
+            data=await request(client,"alpaca","https://data.alpaca.markets/v2/stocks/snapshots",params={"symbols":",".join(us),"feed":"iex"},headers={"APCA-API-KEY-ID":key,"APCA-API-SECRET-KEY":secret})
+            for s in us:
+                q=(data or {}).get(s) if isinstance(data,dict) else None
+                q={**q,"source":"Alpaca IEX","currency":"USD"} if isinstance(q,dict) else None
+                if accept(s,q):fresh[s]=q;log(s,"Alpaca IEX","ok",start,q)
+                else:log(s,"Alpaca IEX",request_status.get("alpaca","unavailable")+" / no valid quote",start)
+        missing=[s for s in symbols if not sufficient(s) and (force or now-stamp(cached.get(s,{}))>180)]
+        missing.sort(key=lambda s:stamp(cached.get(s,{})))
+        for s in [s for s in missing if force or cooldown.get("symbol:"+s,0)<=now][:len(missing) if force else 4]:
+            cooldown["symbol:"+s]=now+300
+            ticker,exchange,currency=EU.get(s,(s,None,"USD"))
+            for provider,keyname in (("twelve","TWELVE_DATA_API_KEY"),("finnhub","FINNHUB_API_KEY"),("eodhd","EODHD_API_KEY"),("fmp","FMP_API_KEY"),("marketstack","MARKETSTACK_API_KEY")):
+                if sufficient(s):break
+                key=os.getenv(keyname)
+                if not key or (s in EU and provider in ("finnhub","fmp","marketstack")):continue
+                start=time.monotonic();candidate=None;status="no valid quote"
+                try:
+                    if provider=="twelve":
+                        params={"symbol":ticker,"apikey":key}
+                        if exchange:params["exchange"]=exchange
+                        q=await request(client,provider,"https://api.twelvedata.com/quote",params=params)
+                        if q and str(q.get("code"))=="429":cooldown[provider]=now+900
+                        if q.get("currency")!=currency or q.get("symbol")!=ticker:raise ValueError("identity mismatch")
+                        candidate=normalize(q["close"],q["timestamp"],q.get("previous_close"),"Twelve Data",currency)
+                    elif provider=="finnhub":
+                        q=await request(client,provider,"https://finnhub.io/api/v1/quote",params={"symbol":s,"token":key})
+                        candidate=normalize(q["c"],q["t"],q["pc"],"Finnhub",currency)
+                    elif provider=="eodhd":candidate=await eod_quote(client,s)
+                    else:
+                        if web_quotes.cooldowns.get(provider,0)>now:raise ValueError("cooldown")
+                        p,t,prev=await web_quotes.extra_api(client,s,currency,provider)
+                        candidate=normalize(p,t,prev,provider,currency)
+                except httpx.HTTPStatusError as e:
+                    status="HTTP "+str(e.response.status_code)
+                    if e.response.status_code in (401,403,429):web_quotes.cooldowns[provider]=now+900
+                except Exception as e:status=request_status.get(provider,"")+" / "+type(e).__name__
+                if accept(s,candidate):
+                    log(s,provider,"ok",start,candidate)
+                    if stamp(candidate)>=stamp(fresh.get(s,{})):fresh[s]=candidate
+                else:log(s,provider,status,start)
+            if not sufficient(s) and os.getenv("ENABLE_PUBLIC_SCRAPING","true").lower()=="true":
+                await web_quotes.recover(db,s,currency,api_only=False,scrape_only=True)
     return read(db)
