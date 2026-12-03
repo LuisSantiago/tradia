@@ -248,9 +248,13 @@ function renderSimpleExample(){
  if(!e){root.replaceChildren(simpleNode("p","No hay dos cierres comparables disponibles.","muted"));$("simple-sim-note").textContent="";return}
  const amount=Number($("simple-amount").value),gain=amount*e.change/100;
  const phrase=document.createElement("p");phrase.className="sim-phrase";
- phrase.append("Si hubieses invertido "+euro(amount)+" en ",simpleNode("strong",e.name)," el "+simpleDate(e.start)+", al cierre del "+simpleDate(e.end)+" habrías "+(gain<0?"perdido":gain>0?"ganado":"obtenido")+"...");
+ const yesterday=new Date();yesterday.setDate(yesterday.getDate()-1);const yesterdayIso=yesterday.toLocaleDateString("sv-SE",{timeZone:"Europe/Madrid"});
+ const todayIso=new Date().toLocaleDateString("sv-SE",{timeZone:"Europe/Madrid"});
+ const when=e.start===yesterdayIso?" ayer":" el "+simpleDate(e.start);
+ const until=e.intraday?(e.end===todayIso?", hoy":", el "+simpleDate(e.end)):", al cierre del "+simpleDate(e.end);
+ phrase.append("Si hubieses invertido "+euro(amount)+" en ",simpleNode("strong",e.name),when+until+" habrías "+(gain<0?"perdido":gain>0?"ganado":"obtenido")+"...");
  root.replaceChildren(phrase,simpleNode("div",euro(Math.abs(gain)),"sim-value "+(gain<0?"negative":gain>0?"positive":"")),simpleNode("small",e.sessions+" "+(e.sessions===1?"sesión":"sesiones")+" · "+(e.change>0?"+":"")+e.change.toLocaleString("es-ES",{maximumFractionDigits:2})+" %"));
- $("simple-sim-note").textContent=e.source+" · Simulación sin comisiones, impuestos ni dividendos"+(e.currency==="USD"?"; tipo de cambio constante, sin efecto divisa.":".");
+ $("simple-sim-note").textContent=e.source+(e.intraday?" · Cotización "+new Date(e.timestamp*1000).toLocaleString("es-ES"):" · Cierre bursátil")+" · Simulación sin comisiones, impuestos ni dividendos"+(e.currency==="USD"?"; tipo de cambio constante, sin efecto divisa.":".");
 }
 function nextSimple(){if(simpleExamples.length){simpleIndex=(simpleIndex+1)%simpleExamples.length;renderSimpleExample()}}
 $("simple-next").onclick=nextSimple;$("simple-amount").onchange=renderSimpleExample;
@@ -271,8 +275,8 @@ async function loadSimpleHome(){
   $("simple-picks-note").textContent="Filtro técnico de empresas consolidadas; solvencia no verificada. Frecuencia histórica, no probabilidad futura. Datos de cierre.";
   // Alternate companies before changing horizon, and avoid restarting the carousel on every refresh.
   const current=simpleExamples[simpleIndex],all=result.examples;
-  const ordered=[];for(const n of [1,5,20]){const group=all.filter(x=>x.sessions===n);for(let i=group.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[group[i],group[j]]=[group[j],group[i]]}ordered.push(...group)}
-  if(current){const i=ordered.findIndex(x=>x.symbol===current.symbol&&x.sessions===current.sessions);simpleIndex=i<0?0:i}else simpleIndex=0;
+  const ordered=[];for(const [n,intraday] of [[1,true],[1,false],[5,false],[20,false]]){const group=all.filter(x=>x.sessions===n&&!!x.intraday===intraday);for(let i=group.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[group[i],group[j]]=[group[j],group[i]]}ordered.push(...group)}
+  if(current){const i=ordered.findIndex(x=>x.symbol===current.symbol&&x.sessions===current.sessions&&!!x.intraday===!!current.intraday);simpleIndex=i<0?0:i}else simpleIndex=0;
   simpleExamples=ordered;renderSimpleExample();
  }catch(e){$("simple-picks").replaceChildren(simpleNode("p","No se pudieron actualizar las oportunidades.","muted"));$("simple-picks-note").textContent="Consulta los datos más tarde.";if(!simpleExamples.length)$("simple-sim").replaceChildren(simpleNode("p","Histórico no disponible.","muted"))}
  finally{simpleLoading=false}
