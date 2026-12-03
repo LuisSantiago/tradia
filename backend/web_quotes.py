@@ -85,7 +85,7 @@ async def google(client,s):
     expected="CHF" if s.endswith(".SW") else "EUR" if s.endswith(".MC") else "USD"
     if a["data-currency-code"]!=expected:raise ValueError("currency mismatch")
     return float(a["data-last-price"]),int(a["data-last-normal-market-timestamp"]),None
-async def extra_api(client,s,currency,source,db=None):
+async def extra_api(client,s,currency,source,db=None,manual=False):
     from . import providers
     key=os.getenv({"alpha_vantage":"ALPHA_VANTAGE_API_KEY","fmp":"FMP_API_KEY","marketstack":"MARKETSTACK_API_KEY"}[source])
     if not key or s in providers.EU:raise ValueError("not configured or unsupported market")
@@ -98,7 +98,9 @@ async def extra_api(client,s,currency,source,db=None):
         if a["symbol"]!=s:raise ValueError("symbol mismatch")
         return float(a["price"]),int(a["timestamp"]),a.get("previousClose")
     from . import marketstack_budget
-    if db is None or not marketstack_budget.claim_quote(db,s):raise ValueError("Marketstack: consulta aplazada por intervalo de 60 minutos o límite mensual")
+    if db is None:raise ValueError("Marketstack: base de datos no disponible")
+    if not (marketstack_budget.reserve(db,1) if manual else marketstack_budget.claim_quote(db,s)):
+        raise ValueError("Marketstack: límite mensual alcanzado" if manual else "Marketstack: consulta aplazada por intervalo o límite mensual")
     r=await client.get("https://api.marketstack.com/v2/intraday/latest",params={"symbols":s,"access_key":key,"interval":"15min"})
     r.raise_for_status()
     payload=r.json()
@@ -127,12 +129,12 @@ async def recover(db,s,currency,test_all=False,api_only=False,scrape_only=False)
     async with lock:
         results=[]
         async with httpx.AsyncClient(timeout=8,follow_redirects=False,headers={"User-Agent":"Tradia personal dashboard"}) as client:
-            for source,fn in [(k,lambda k=k:extra_api(client,s,currency,k,db)) for k in ("fmp","marketstack")]+[("nasdaq",lambda:nasdaq(client,s)),("google",lambda:google(client,s)),("yfinance",lambda:yahoo_library(s,currency)),("yahoo",lambda:public_sources.scrape(client,s,currency)),("bing",lambda:bing(client,s,currency)),("stooq",lambda:stooq(client,s,currency))]:
+            for source,fn in [(k,lambda k=k:extra_api(client,s,currency,k,db,manual=test_all)) for k in ("fmp","marketstack")]+[("nasdaq",lambda:nasdaq(client,s)),("google",lambda:google(client,s)),("yfinance",lambda:yahoo_library(s,currency)),("yahoo",lambda:public_sources.scrape(client,s,currency)),("bing",lambda:bing(client,s,currency)),("stooq",lambda:stooq(client,s,currency))]:
                 is_api=source in ("fmp","marketstack","alpha_vantage")
                 if (api_only and not is_api) or (scrape_only and is_api):continue
                 if source not in enabled(db) or (source in ("alpha_vantage","fmp","marketstack") and not os.getenv({"alpha_vantage":"ALPHA_VANTAGE_API_KEY","fmp":"FMP_API_KEY","marketstack":"MARKETSTACK_API_KEY"}[source])) or (source=="nasdaq" and "." in s):continue
                 now=int(time.time());start=time.monotonic();q=None
-                if cooldowns.get(source,0)>now or cooldowns.get((source,s),0)>now:continue
+                if cooldowns.get(source,0)>now or (cooldowns.get((source,s),0)>now and not (source=="marketstack" and test_all)):continue
                 cooldowns[source,s]=now+300
                 try:
                     p,t,prev=await fn()
@@ -142,6 +144,9 @@ async def recover(db,s,currency,test_all=False,api_only=False,scrape_only=False)
                     status="HTTP "+str(e.response.status_code)
                     if e.response.status_code in (401,403,429):cooldowns[source]=now+1800
                 except Exception as e:status="unavailable: "+(str(e) if isinstance(e,ValueError) and str(e).startswith("Marketstack:") else type(e).__name__)
+                if "consulta aplazada" in status or "límite mensual alcanzado" in status:
+                    results.append({"source":source,"status":"aplazada: "+status,"timestamp":None})
+                    continue
                 failures[source]=0 if q else failures.get(source,0)+1
                 if failures[source]>=3:cooldowns[source]=now+900;failures[source]=0
                 with closing(db()) as c,c:
