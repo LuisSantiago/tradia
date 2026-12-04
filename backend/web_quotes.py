@@ -124,7 +124,7 @@ async def extra_api(client,s,currency,source,db=None,manual=False):
             if math.isfinite(p) and p>0:return p,int(t.timestamp()),None
     raise ValueError("Marketstack: no valid last/close price or timestamp")
 
-async def recover(db,s,currency,test_all=False,api_only=False,scrape_only=False):
+async def recover(db,s,currency,test_all=False,api_only=False,scrape_only=False,manual=False):
     from . import providers
     async with lock:
         results=[]
@@ -134,7 +134,7 @@ async def recover(db,s,currency,test_all=False,api_only=False,scrape_only=False)
                 if (api_only and not is_api) or (scrape_only and is_api):continue
                 if source not in enabled(db) or (source in ("alpha_vantage","fmp","marketstack") and not os.getenv({"alpha_vantage":"ALPHA_VANTAGE_API_KEY","fmp":"FMP_API_KEY","marketstack":"MARKETSTACK_API_KEY"}[source])) or (source=="nasdaq" and "." in s):continue
                 now=int(time.time());start=time.monotonic();q=None
-                if cooldowns.get(source,0)>now or (cooldowns.get((source,s),0)>now and not (source=="marketstack" and test_all)):continue
+                if cooldowns.get(source,0)>now or (cooldowns.get((source,s),0)>now and not (manual or (source=="marketstack" and test_all))):continue
                 cooldowns[source,s]=now+300
                 try:
                     p,t,prev=await fn()
