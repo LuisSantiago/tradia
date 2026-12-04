@@ -53,7 +53,7 @@ async def request(client,provider,url,**kw):
         request_status[provider]="HTTP "+str(e.response.status_code) if isinstance(e,httpx.HTTPStatusError) else type(e).__name__
         cooldown[provider]=time.time()+120
         return None
-async def refresh(db,symbols,force=False):
+async def refresh(db,symbols,force=False,skip_marketstack=False):
     from . import web_quotes
     from .global_history import eod_quote
     from .alerts import session
@@ -92,14 +92,20 @@ async def refresh(db,symbols,force=False):
                 if sufficient(s):break
                 key=os.getenv(keyname)
                 if not key or (s in EU and provider in ("finnhub","fmp","marketstack")):continue
-                if provider=="marketstack" and not session(s):continue
+                if provider=="marketstack" and (skip_marketstack or not session(s)):continue
                 start=time.monotonic();candidate=None;status="no valid quote"
                 try:
                     if provider=="twelve":
                         params={"symbol":ticker,"apikey":key}
                         if exchange:params["exchange"]=exchange
                         q=await request(client,provider,"https://api.twelvedata.com/quote",params=params)
-                        if q and str(q.get("code"))=="429":cooldown[provider]=now+900
+                        if not isinstance(q,dict):
+                            log(s,provider,request_status.get(provider,"unavailable"),start);continue
+                        if str(q.get("code"))=="429":
+                            cooldown[provider]=now+900
+                            log(s,provider,"HTTP 429 / límite de proveedor",start);continue
+                        if q.get("status")=="error":
+                            log(s,provider,"API error",start);continue
                         if q.get("currency")!=currency or q.get("symbol")!=ticker:raise ValueError("identity mismatch")
                         candidate=normalize(q["close"],q["timestamp"],q.get("previous_close"),"Twelve Data",currency)
                     elif provider=="finnhub":
@@ -119,11 +125,12 @@ async def refresh(db,symbols,force=False):
                     if stamp(candidate)>=stamp(fresh.get(s,{})):fresh[s]=candidate
                 else:log(s,provider,status,start)
             if not sufficient(s) and os.getenv("ENABLE_PUBLIC_SCRAPING","true").lower()=="true":
-                await web_quotes.recover(db,s,currency,api_only=False,scrape_only=True)
+                await web_quotes.recover(db,s,currency,api_only=False,scrape_only=True,manual=force)
     return read(db)
 
 async def refresh_marketstack_manual(db,symbols):
-    from . import event_logs,marketstack_budget
+    from . import event_logs,marketstack_budget,history_import
+    from .alerts import session
     start=time.monotonic()
     result={"status":"updated","total":len(symbols),"received":0,"updated":0,"failed":0,"skipped":0}
     us=[s for s in symbols if s not in EU]
@@ -132,13 +139,14 @@ async def refresh_marketstack_manual(db,symbols):
         if not marketstack_budget.reserve(db,len(us)):error="Límite mensual alcanzado"
         else:
             try:
-                async with httpx.AsyncClient(timeout=45) as client:
+                async with httpx.AsyncClient(timeout=httpx.Timeout(75.0,connect=10.0)) as client:
                     response=await client.get("https://api.marketstack.com/v2/intraday/latest",params={"access_key":os.getenv("MARKETSTACK_API_KEY"),"symbols":",".join(us),"interval":"15min","limit":1000})
                     response.raise_for_status()
                     data=response.json()["data"]
                     if not isinstance(data,list):raise ValueError("Invalid data")
             except httpx.HTTPStatusError as e:error="HTTP "+str(e.response.status_code)
             except Exception as e:error=type(e).__name__
+    received=set()
     for s in symbols:
         status="error";reason=error
         try:
@@ -147,7 +155,7 @@ async def refresh_marketstack_manual(db,symbols):
             else:
                 candidates=[]
                 for a in data:
-                    if a.get("symbol")!=s or a.get("exchange")!="IEXG":continue
+                    if not isinstance(a,dict) or a.get("symbol")!=s or a.get("exchange")!="IEXG":continue
                     try:
                         dt=datetime.fromisoformat(a["date"].replace("Z","+00:00"))
                         if dt.tzinfo is None:continue
@@ -160,15 +168,27 @@ async def refresh_marketstack_manual(db,symbols):
                 if candidates:
                     t,p=max(candidates)
                     with closing(db()) as c,c:
-                        setup(c)
+                        setup(c);history_import.setup(c)
                         prev=c.execute("SELECT price FROM daily_history WHERE symbol=? AND currency='USD' AND ts<? ORDER BY ts DESC LIMIT 1",(s,t)).fetchone()
                         q=normalize(p,t,prev[0] if prev else None,"Marketstack","USD")
                         updated=store_quote(c,s,q)
+                    if updated and (time.time()-t<=1200 or (not session(s) and time.time()-t<=4*86400)):received.add(s)
                     result["received"]+=1;result["updated"]+=int(updated);status="ok" if updated else "historical only";reason=None
                 else:reason=reason or "Sin cotización intradía válida"
         except Exception as e:reason=type(e).__name__
         if status=="error":result["failed"]+=1
         event_logs.record(db,"Carga de datos","Marketstack Intraday",status,reason,s,int((time.monotonic()-start)*1000))
-    cached=read(db);result["available"]=sum(bool(cached.get(s)) for s in symbols)
+    before=read(db)
+    missing=[s for s in symbols if s not in received]
+    if missing:
+        try:await refresh(db,missing,force=True,skip_marketstack=True)
+        except Exception as e:event_logs.record(db,"Carga de datos","Alternativos","error",type(e).__name__)
+    cached=read(db)
+    recovered=[s for s in missing if stamp(cached.get(s,{}))>stamp(before.get(s,{}))]
+    result["fallback_updated"]=len(recovered)
+    result["available"]=sum(bool(cached.get(s)) for s in symbols)
+    result["fresh"]=sum(0<=time.time()-stamp(cached.get(s,{}))<= (1200 if "marketstack" in cached.get(s,{}).get("source","").lower() else 180) for s in symbols)
+    result["unresolved"]=[s for s in missing if s not in recovered]
+    result["status"]="partial" if result["unresolved"] else "updated"
     event_logs.record(db,"Carga de datos","Marketstack Intraday","error" if result["failed"] else "ok",detail=f"{result['received']}/{len(symbols)} recibidas",elapsed_ms=int((time.monotonic()-start)*1000))
     return result
