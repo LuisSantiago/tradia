@@ -45,6 +45,40 @@ body{background:var(--page);color:var(--ink)}header{background:var(--nav);border
 @keyframes detail-in{from{opacity:0;transform:translateY(7px)}to{opacity:1;transform:none}}
 @media(min-width:901px) and (min-height:701px) and (max-height:850px){.story-visual{height:50svh;padding:10px 20px}.story-visual .product{padding:12px}.story-visual .scene h3{font-size:21px}.story-visual .scene p{font-size:13px;margin:4px 0}.story-visual .scene svg{height:36px}}
 @media(prefers-reduced-motion:reduce){.story-visual .scene,.story-visual .scene *,.story-step,.camera-rig{animation:none!important;transition:none!important;transform:none!important}.story-step{opacity:1}}
+</style><style>
+/* Compact landing rhythm, preserving the sticky demonstration. */
+.hero{padding:clamp(36px,6vh,64px) 0 28px}
+.hero h1{margin-top:12px;margin-bottom:16px}
+.hero p{margin-top:12px;margin-bottom:16px}
+.hero .hero-disclaimer{margin-bottom:18px}
+.story{margin-top:0;margin-bottom:24px}
+.marketstrip{margin-top:12px;margin-bottom:20px}
+.plans{padding:32px 0;margin-top:0}
+.plans h2{margin-top:10px;margin-bottom:12px}
+.plan-grid{margin-top:20px}
+.final{padding:36px 0;margin-top:16px}
+.final h2{margin-top:0;margin-bottom:12px}
+footer{padding:20px 0;margin-top:0}
+@media(min-width:901px) and (min-height:701px){
+.story-step{min-height:clamp(230px,36svh,360px);padding:16px 0;box-sizing:border-box}
+.story-step h2{margin:10px 0 12px}
+.story-step p{margin:0}
+.story-copy{padding-left:clamp(24px,3vw,48px)}
+}
+@media(max-width:900px),(max-height:700px){
+.story-step{min-height:0;padding:14px 0}
+.story-step h2{margin:8px 0}
+.story-step p{margin:6px 0}
+.mobile-demo{margin-top:12px}
+.story-copy{gap:0}
+}
+@media(max-width:700px){
+.hero{padding:32px 0 20px}
+.plans{padding:24px 0}
+.final{padding:28px 0}
+.plan-grid{gap:12px}
+.story{margin-bottom:16px}
+}
 </style></head><body><header><nav><a class="brand" href="/"><span class="tradia-wordmark" role="img" aria-label="tradia.">trad<span class="brand-i">ı</span>a<span class="brand-end">.</span></span></a><div class="links"><a href="#mercado">Mercado</a><a href="#inteligencia">Inteligencia</a><a href="#cartera">Cartera</a><a href="#planes">Planes</a></div><div class="access"><button id="theme-toggle" type="button" aria-label="Cambiar tema" title="Cambiar tema"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M20 15a9 9 0 0 1-11-11 9 9 0 1 0 11 11Z"/></svg><span id="theme-label">Modo claro</span></button><a href="/login">Iniciar sesión</a><a class="cta" href="/login?register=1">Registrarse</a></div></nav></header><main>
 <section class="hero"><span class="eyebrow">Inversión, explicada con inteligencia artificial</span><h1>Tu asistente personal<br><span class="green">para entender la bolsa.</span></h1><p>No necesitas conocimientos previos de bolsa. Consulta las empresas, descubre posibles oportunidades con IA y entiende los riesgos antes de decidir.</p><p class="hero-disclaimer">Solo análisis y orientación. No puedes comprar acciones ni depositar dinero en Tradia.</p><div class="hero-actions"><a class="cta" href="/login?register=1">Empezar gratis</a><a class="outline" href="#mercado">Descubre cómo funciona ↓</a></div></section><section class="story" aria-label="Cómo funciona Tradia"><div class="story-visual"><div class="camera-rig"><div class="product"><div class="product-top"><strong>trad<span style="color:#67e4a6">i</span>a<span style="color:#ff687b">.</span></strong><span>DEMO · DATOS FICTICIOS</span></div><div class="story-scenes">
 <div class="scene active" data-scene="0"><small>RADAR DE OPORTUNIDADES</small><h3>Hoy invertirIA en...</h3><div class="stock"><span><b>Empresa A</b><small>Posible rebote histórico</small></span><strong class="up">En observación</strong></div><div class="stock"><span><b>Empresa B</b><small>Volatilidad elevada</small></span><strong class="down">Precaución</strong></div><svg viewBox="0 0 360 95" aria-hidden="true"><path d="M0 72 L40 58 80 66 120 37 160 60 200 47 240 52 280 22 320 35 360 12" fill="none" stroke="#6be0a4" stroke-width="3"/></svg></div>
