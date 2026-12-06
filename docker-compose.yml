@@ -3,6 +3,11 @@ services:
     build: .
     restart: unless-stopped
     environment:
+      SMTP_HOST: ${SMTP_HOST:-smtp.gmail.com}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
       DATABASE_URL: ${DATABASE_URL:-}
       MARKETSTACK_REFRESH_MINUTES: ${MARKETSTACK_REFRESH_MINUTES:-60}
       MARKETSTACK_MONTHLY_LIMIT: ${MARKETSTACK_MONTHLY_LIMIT:-9000}
