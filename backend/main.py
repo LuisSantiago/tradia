@@ -537,15 +537,28 @@ def login_page():
     from pathlib import Path
     from fastapi.responses import HTMLResponse
     return HTMLResponse(Path(__file__).with_name("login.html").read_text(encoding="utf-8"),headers={"Cache-Control":"no-store"})
+class BetaRequest(BaseModel):
+    email:str=Field(max_length=254)
+    name:str=Field(min_length=1,max_length=100)
+    plan:Literal["free","premium"]="free"
+
 @app.post("/auth/register")
-def register(v:Credentials):
+def register(v:BetaRequest):
+    from . import beta
+    email=v.email.strip().lower()
+    if not accounts.email_valid(email) or not v.name.strip():raise HTTPException(400,"Introduce tu nombre y un correo válido")
+    beta.send_request(db,email,v.name.strip(),v.plan)
+    return {"ok":True}
+
+@app.post("/api/admin/users",dependencies=[Depends(admin)])
+def create_user(v:Credentials):
     email=v.email.strip().lower()
     if not accounts.email_valid(email) or len(v.password)<12:raise HTTPException(400,"Correo válido y contraseña de al menos 12 caracteres")
     try:
         with closing(db()) as c,c:
-            uid=c.execute("INSERT INTO accounts(email,password,role) VALUES(?,?,'free')",(email,accounts.password_hash(v.password))).lastrowid
+            c.execute("INSERT INTO accounts(email,password,role) VALUES(?,?,'free')",(email,accounts.password_hash(v.password)))
     except sqlite3.IntegrityError:raise HTTPException(409,"No se pudo crear la cuenta")
-    response=JSONResponse({"ok":True});accounts.issue(db,uid,response);return response
+    return {"ok":True}
 @app.post("/auth/login")
 def login(v:Credentials):
     if os.getenv("APP_PASSWORD") and hmac.compare_digest(v.email.encode(),os.getenv("APP_USERNAME","admin").encode()) and hmac.compare_digest(v.password.encode(),os.getenv("APP_PASSWORD").encode()):uid=1
@@ -596,8 +609,7 @@ async def google_callback(request:Request,code:str="",state:str=""):
         row=c.execute("SELECT id FROM accounts WHERE google_sub=?",(a["sub"],)).fetchone()
         if row:uid=row[0]
         else:
-            try:uid=c.execute("INSERT INTO accounts(email,role,google_sub) VALUES(?,'free',?)",(a["email"].lower(),a["sub"])).lastrowid
-            except sqlite3.IntegrityError:raise HTTPException(409,"Ya existe una cuenta con ese correo. Accede con contraseña.")
+            raise HTTPException(403,"Solicita acceso a la beta antes de iniciar sesión.")
     response=RedirectResponse("/app",303);accounts.issue(db,uid,response);response.delete_cookie("tradia_oauth");return response
 @app.get("/auth/options")
 def auth_options():return {"google":all(os.getenv(k) for k in ("GOOGLE_CLIENT_ID","GOOGLE_CLIENT_SECRET","GOOGLE_REDIRECT_URI"))}
