@@ -232,7 +232,22 @@ def risk_analysis(symbol: str):
 @app.post("/api/ai/analyze", dependencies=[Depends(admin)])
 async def ai_analyze():
     from . import ai
-    try:return await ai.analyze(db,{s:NAMES[s] for s in active_symbols()})
+    try:
+        symbols=active_symbols()
+        if market_lock.locked():raise HTTPException(409,"Ya hay una actualización de mercado en curso")
+        async with market_lock:
+            if os.getenv("MARKETSTACK_API_KEY"):
+                await providers.refresh_marketstack_manual(db,symbols)
+            else:
+                await providers.refresh(db,symbols,force=True)
+        from . import simple_home,history_import
+        names={s:NAMES[s] for s in symbols}
+        home=simple_home.home(db,names)
+        covered={p["symbol"] for p in home["projections"]}
+        missing=[s for s in symbols if s not in covered]
+        if missing:
+            await history_import.run(db,missing,30)
+        return await ai.analyze(db,names)
     except ValueError as e:raise HTTPException(400,str(e))
     except httpx.HTTPError:raise HTTPException(502,"Error del proveedor de IA; revisa clave, saldo y modelo")
 
