@@ -16,7 +16,7 @@ def day(ts, tz=timezone.utc):
 def clean(rows, tz=timezone.utc):
     groups = defaultdict(dict)
     for ts, price, currency, source in rows:
-        if price and price > 0 and math.isfinite(price) and currency in ("EUR", "USD") and source and source.endswith(" Daily"):
+        if price and price > 0 and math.isfinite(price) and currency in ("EUR", "USD", "CHF") and source and source.endswith(" Daily"):
             groups[(currency, source)][day(ts, tz)] = (ts, float(price))
     if not groups:
         return None, None, []
@@ -50,7 +50,7 @@ def signal(prices):
 
 def trend_scenarios(prices):
     """Conditional extrapolation of recent price behavior, not a prediction."""
-    if len(prices) < 41:
+    if len(prices) < 9:
         return []
     recent = prices[-61:]
     if any(not math.isfinite(p) or p <= 0 for p in recent):
@@ -107,13 +107,16 @@ def home(db, names, include_signals=True):
                     "start":day(end_ts, tz), "end":day(stamp, tz), "currency":currency,
                     "source":q.get("source") or source, "change":round((p/prev-1)*100,4),
                     "intraday":True, "timestamp":stamp})
-            if include_signals and symbol in ESTABLISHED:
-                if len(rows) >= 41 and now-end_ts <= 4*86400 and all(
+            if include_signals:
+                if len(rows) >= 9 and now-end_ts <= 5*86400 and all(
                         b[0]-a[0]<=5*86400 for a,b in zip(rows[-61:][:-1], rows[-61:][1:])):
                     for scenario in trend_scenarios(prices):
                         projections.append(dict(scenario, symbol=symbol, name=name,
-                                                currency=currency, source=source, date=day(end_ts,tz)))
-                result = signal(prices)
+                                                currency=currency, source=source, date=day(end_ts,tz),
+                                                reference_price=p if p and p>0 and q.get("currency")==currency and stamp>=end_ts and 0<=now-stamp<=4*86400 else end_price,
+                                                reference_ts=stamp if p and p>0 and q.get("currency")==currency and stamp>=end_ts and 0<=now-stamp<=4*86400 else end_ts,
+                                                reference_source=q.get("source") if p and p>0 and q.get("currency")==currency and stamp>=end_ts and 0<=now-stamp<=4*86400 else source))
+                result = signal(prices) if symbol in ESTABLISHED else None
                 if result and all(b[0]-a[0]<=7*86400 for a,b in zip(rows[-35:],rows[-34:])):
                     picks.append(dict(result, symbol=symbol, name=name, date=day(end_ts, tz), source=source))
     picks.sort(key=lambda x:(-x["historical_rate"],-x["samples"],x["volatility"]))
