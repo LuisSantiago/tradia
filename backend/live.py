@@ -9,7 +9,8 @@ async def stream(db,symbols):
     key,secret=os.getenv("ALPACA_API_KEY"),os.getenv("ALPACA_SECRET_KEY")
     if not key or not secret:return
     allowed=set(symbols)-set(providers.EU)
-    delay=2
+    delay=5
+    outage=False
     while True:
         try:
             async with websockets.connect("wss://stream.data.alpaca.markets/v2/iex",open_timeout=15,ping_interval=20) as ws:
@@ -18,11 +19,12 @@ async def stream(db,symbols):
                 auth=json.loads(await ws.recv())
                 if not any(x.get("T")=="success" and x.get("msg")=="authenticated" for x in auth):raise RuntimeError("Stream authentication rejected")
                 await ws.send(json.dumps({"action":"subscribe","trades":sorted(allowed)}))
-                state["connected"]=True
-                delay=2
+                # Wait for subscription acknowledgement before marking connected.
                 while True:
                     events=json.loads(await ws.recv())
                     if any(x.get("T")=="error" for x in events):raise RuntimeError("Stream subscription rejected")
+                    if any(x.get("T")=="subscription" for x in events):
+                        state["connected"]=True
                     rows=[]
                     for x in events:
                         if x.get("T")!="t" or x.get("S") not in allowed:continue
@@ -41,7 +43,13 @@ async def stream(db,symbols):
                                 q=providers.normalize(p,t,prev,"Alpaca IEX","USD")
                                 providers.store_quote(c,s,q)
                         state["last_trade"]=int(time.time())
+                        state["connected"]=True
+                        delay=5
+                        outage=False
         except asyncio.CancelledError:raise
-        except Exception:logging.warning("Alpaca stream disconnected; retrying")
+        except Exception as exc:
+            if not outage:
+                logging.warning("Alpaca stream unavailable (%s); reconnecting with backoff",type(exc).__name__)
+                outage=True
         finally:state["connected"]=False
-        await asyncio.sleep(delay);delay=min(delay*2,120)
+        await asyncio.sleep(delay);delay=min(delay*2,300)
